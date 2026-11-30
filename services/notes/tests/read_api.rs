@@ -208,7 +208,7 @@ fn json(bytes: &[u8]) -> Value {
 }
 
 fn sha256(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
+    hex::encode(Sha256::digest(bytes))
 }
 
 /// `path` with each byte outside the unreserved set and `/` percent-encoded, as a client sends it.

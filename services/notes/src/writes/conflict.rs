@@ -75,7 +75,7 @@ pub(super) async fn propose(
     let merged = tokio::task::spawn_blocking(move || merge::merge(&base, &current, &writer))
         .await
         .ok()?;
-    let digest = format!("{:x}", Sha256::digest(merged.text.as_bytes()));
+    let digest = hex::encode(Sha256::digest(merged.text.as_bytes()));
     let store = recorder.blobs().clone();
     let sealed = digest.clone();
     let stored = tokio::task::spawn_blocking(move || {

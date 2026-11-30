@@ -7,6 +7,17 @@
 [advisories]
 version = 2
 yanked  = "deny"          # a yanked lockfile entry is a build that cannot be reproduced
+ignore = [
+    # RUSTSEC-2026-0620: the AVX-512 backend of curve25519-dalek can compute a wrong scalar
+    # multiplication. Only 5.1.0 and later are patched. curve25519-dalek 4.1.3 reaches this workspace
+    # only through `async-nats` -> `nkeys` 0.4.5 -> `ed25519-dalek` 2, and nkeys 0.4.5 is the latest
+    # release, so no fixed version can resolve. The outbox relay connects with the NKey of the NOTES
+    # identity (`ConnectOptions::with_nkey`), so the dependency cannot go. On 4.x the AVX-512 backend
+    # is selected only by a nightly compiler, rust-toolchain.toml pins a stable one, and the
+    # deployment target is aarch64, so this build does not compile the affected code.
+    # Review on 2027-03-01, or earlier when nkeys publishes a release on ed25519-dalek 3.
+    { id = "RUSTSEC-2026-0620", reason = "no fixed release reachable via nkeys 0.4.5; AVX-512 backend is nightly-only on 4.x" },
+]
 
 [licenses]
 version = 2

@@ -112,10 +112,10 @@ pub(super) async fn insert_members(
     for member in &plan.members {
         // One key of a connection names one write: the key of each rewrite comes from the key of
         // the rename and the path.
-        let key = format!(
-            "{:x}",
-            Sha256::digest(format!("{}\n{}", leader.idempotency_key, member.path))
-        );
+        let key = hex::encode(Sha256::digest(format!(
+            "{}\n{}",
+            leader.idempotency_key, member.path
+        )));
         let key_path = path_key(&member.path);
         transaction
             .insert_write(&NewWrite {
@@ -186,7 +186,7 @@ async fn store(
     text: String,
 ) -> Result<(String, u64), RecordError> {
     let bytes = text.into_bytes();
-    let digest = format!("{:x}", Sha256::digest(&bytes));
+    let digest = hex::encode(Sha256::digest(&bytes));
     let length = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
     let blobs = recorder.blobs().clone();
     let declared = digest.clone();

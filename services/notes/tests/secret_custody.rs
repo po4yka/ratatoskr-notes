@@ -96,16 +96,16 @@ async fn columns_holding(fixture: &TestDatabase, marker: &str) -> Vec<String> {
     let mut holding = Vec::new();
     for (table, column, data_type) in columns {
         let hits: i64 = if data_type == "bytea" {
-            sqlx::query_scalar(&format!(
+            sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
                 r#"select count(*) from notes."{table}" where position($1::bytea in "{column}") > 0"#
-            ))
+            )))
             .bind(marker.as_bytes())
             .fetch_one(fixture.pool())
             .await
         } else {
-            sqlx::query_scalar(&format!(
+            sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
                 r#"select count(*) from notes."{table}" where strpos("{column}"::text, $1) > 0"#
-            ))
+            )))
             .bind(marker)
             .fetch_one(fixture.pool())
             .await
@@ -525,7 +525,7 @@ fn sync_body(email: &str, vault_id: &str, mfa_code: Option<&str>) -> serde_json:
     })
 }
 
-async fn count(fixture: &TestDatabase, query: &str) -> i64 {
+async fn count(fixture: &TestDatabase, query: &'static str) -> i64 {
     sqlx::query_scalar(query)
         .fetch_one(fixture.pool())
         .await

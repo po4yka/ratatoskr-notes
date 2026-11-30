@@ -71,23 +71,23 @@ impl Database {
         owner_id: Uuid,
     ) -> Result<Vec<ConnectionStatus>, PersistenceError> {
         let rows: Vec<(Uuid, String, String, String, Vec<String>, String)> =
-            sqlx::query_as(&format!(
+            sqlx::query_as(sqlx::AssertSqlSafe(format!(
             "select connection_id, channel, vault_display_name, state, excluded_folders, write_mode
              from notes.connections where owner_id = $1 and {READABLE}
              order by created_at"
-        ))
+        )))
             .bind(owner_id)
             .fetch_all(&self.pool)
             .await
             .map_err(PersistenceError::Query)?;
-        let collisions: Vec<(Uuid, String, String)> = sqlx::query_as(&format!(
+        let collisions: Vec<(Uuid, String, String)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
             "select c.connection_id, c.path, f.path
              from notes.path_collisions c
              join notes.files f on f.connection_id = c.connection_id and f.path_key = c.path_key
              join notes.connections n on n.connection_id = c.connection_id
              where n.owner_id = $1 and n.{READABLE}
              order by c.path"
-        ))
+        )))
         .bind(owner_id)
         .fetch_all(&self.pool)
         .await
@@ -131,10 +131,10 @@ impl Database {
         owner_id: Uuid,
         connection_id: Uuid,
     ) -> Result<bool, PersistenceError> {
-        sqlx::query_scalar(&format!(
+        sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
             "select exists (select 1 from notes.connections
                             where connection_id = $1 and owner_id = $2 and {READABLE})"
-        ))
+        )))
         .bind(connection_id)
         .bind(owner_id)
         .fetch_one(&self.pool)
@@ -245,10 +245,10 @@ impl Database {
         &self,
         connection_id: Uuid,
     ) -> Result<Option<Vec<IndexedRow>>, PersistenceError> {
-        let exists: bool = sqlx::query_scalar(&format!(
+        let exists: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
             "select exists (select 1 from notes.connections
                             where connection_id = $1 and {READABLE})"
-        ))
+        )))
         .bind(connection_id)
         .fetch_one(&self.pool)
         .await

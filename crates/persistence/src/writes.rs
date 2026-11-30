@@ -308,12 +308,12 @@ impl FileTransaction {
         &mut self,
         path_key: &str,
     ) -> Result<Option<WriteRow>, PersistenceError> {
-        let row: Option<WriteRow> = sqlx::query_as(&format!(
+        let row: Option<WriteRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
             "select {WRITE_COLUMNS} from notes.writes
              where connection_id = $1 and (path_key = $2 or target_path_key = $2)
                and state in ('queued', 'delivering')
              order by position limit 1"
-        ))
+        )))
         .bind(self.connection_id)
         .bind(path_key)
         .fetch_optional(&mut *self.transaction)
@@ -328,10 +328,10 @@ impl FileTransaction {
     ///
     /// [`PersistenceError::Query`] when the statement fails.
     pub async fn write(&mut self, write_id: Uuid) -> Result<Option<WriteRow>, PersistenceError> {
-        let row: Option<WriteRow> = sqlx::query_as(&format!(
+        let row: Option<WriteRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
             "select {WRITE_COLUMNS} from notes.writes
              where connection_id = $1 and write_id = $2"
-        ))
+        )))
         .bind(self.connection_id)
         .bind(write_id)
         .fetch_optional(&mut *self.transaction)
@@ -548,11 +548,11 @@ impl FileTransaction {
     ///
     /// [`PersistenceError::Query`] when the statement fails.
     pub async fn unlanded_writes(&mut self) -> Result<Vec<WriteRow>, PersistenceError> {
-        sqlx::query_as(&format!(
+        sqlx::query_as(sqlx::AssertSqlSafe(format!(
             "select {WRITE_COLUMNS} from notes.writes
              where connection_id = $1 and state = 'delivering' and not landed
              order by position"
-        ))
+        )))
         .bind(self.connection_id)
         .fetch_all(&mut *self.transaction)
         .await
@@ -566,11 +566,11 @@ impl FileTransaction {
     ///
     /// [`PersistenceError::Query`] when the statement fails.
     pub async fn queued_writes(&mut self) -> Result<Vec<WriteRow>, PersistenceError> {
-        let rows: Vec<WriteRow> = sqlx::query_as(&format!(
+        let rows: Vec<WriteRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
             "select {WRITE_COLUMNS} from notes.writes
              where connection_id = $1 and state = 'queued'
              order by position"
-        ))
+        )))
         .bind(self.connection_id)
         .fetch_all(&mut *self.transaction)
         .await
@@ -629,11 +629,11 @@ impl Database {
         &self,
         connection_id: Uuid,
     ) -> Result<Vec<WriteRow>, PersistenceError> {
-        let rows: Vec<WriteRow> = sqlx::query_as(&format!(
+        let rows: Vec<WriteRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
             "select {WRITE_COLUMNS} from notes.writes
              where connection_id = $1 and state = 'delivering'
              order by position"
-        ))
+        )))
         .bind(connection_id)
         .fetch_all(self.pool())
         .await
@@ -699,7 +699,7 @@ impl Database {
         after: i64,
         limit: i64,
     ) -> Result<Vec<WriteRow>, PersistenceError> {
-        sqlx::query_as(&format!(
+        sqlx::query_as(sqlx::AssertSqlSafe(format!(
             // Both branches read only delivering writes, through `writes_delivering_idx`; the
             // delivered history is never scanned.
             "select {WRITE_COLUMNS} from notes.writes
@@ -713,7 +713,7 @@ impl Database {
                     where connection_id = $1 and state = 'delivering'
                       and group_id is not null and group_id <> write_id)
              order by delivery_sequence limit $3"
-        ))
+        )))
         .bind(connection_id)
         .bind(after)
         .bind(limit)
@@ -732,11 +732,11 @@ impl Database {
         &self,
         operation_id: Uuid,
     ) -> Result<Option<WriteRow>, PersistenceError> {
-        let row: Option<WriteRow> = sqlx::query_as(&format!(
+        let row: Option<WriteRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
             "select {WRITE_COLUMNS} from notes.writes
              where write_id = (select write_id from notes.write_operations
                                where operation_id = $1)"
-        ))
+        )))
         .bind(operation_id)
         .fetch_optional(self.pool())
         .await

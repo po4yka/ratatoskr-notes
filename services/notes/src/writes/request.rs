@@ -106,7 +106,7 @@ impl Request {
         Some(Self {
             owner_id,
             idempotency_key: payload.idempotency_key.hex.as_str().to_owned(),
-            digest: format!("{:x}", Sha256::digest(&request)),
+            digest: hex::encode(Sha256::digest(&request)),
             operation_id,
             connection_id: payload.connection_id.0,
             origin: payload.origin.as_str().to_owned(),

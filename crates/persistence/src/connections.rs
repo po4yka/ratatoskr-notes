@@ -76,13 +76,13 @@ impl Database {
         // and the read, and the second insert then succeeds.
         for _ in 0..2 {
             let mut transaction = self.pool.begin().await.map_err(PersistenceError::Query)?;
-            let inserted = sqlx::query(&format!(
+            let inserted = sqlx::query(sqlx::AssertSqlSafe(format!(
                 "insert into notes.connections
                      (connection_id, owner_id, channel, vault_key, vault_display_name, state,
                       operation_id, device_id, created_at, updated_at)
                  values ($1, $2, $3, $4, $5, 'connecting', $6, $7, now(), now())
                  on conflict (owner_id, vault_key) where {HOLDS_VAULT_KEY} do nothing"
-            ))
+            )))
             .bind(new.connection_id)
             .bind(new.owner_id)
             .bind(new.channel)
@@ -115,15 +115,16 @@ impl Database {
                 return Ok(CreateOutcome::Created);
             }
 
-            let existing: Option<(Uuid, String, Option<Uuid>)> = sqlx::query_as(&format!(
-                "select connection_id, channel, device_id from notes.connections
+            let existing: Option<(Uuid, String, Option<Uuid>)> =
+                sqlx::query_as(sqlx::AssertSqlSafe(format!(
+                    "select connection_id, channel, device_id from notes.connections
                  where owner_id = $1 and vault_key = $2 and {HOLDS_VAULT_KEY}"
-            ))
-            .bind(new.owner_id)
-            .bind(new.vault_key)
-            .fetch_optional(&mut *transaction)
-            .await
-            .map_err(PersistenceError::Query)?;
+                )))
+                .bind(new.owner_id)
+                .bind(new.vault_key)
+                .fetch_optional(&mut *transaction)
+                .await
+                .map_err(PersistenceError::Query)?;
             transaction
                 .rollback()
                 .await
@@ -216,12 +217,12 @@ impl Database {
         owner_id: Uuid,
         connection_id: Uuid,
     ) -> Result<Option<ConnectionRecord>, PersistenceError> {
-        let row: Option<RecordRow> = sqlx::query_as(&format!(
+        let row: Option<RecordRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
             "select connection_id, channel, vault_display_name, state,
                         logged_in_at is not null, operation_id, device_id
                  from notes.connections
                  where connection_id = $1 and owner_id = $2 and {HOLDS_VAULT_KEY}"
-        ))
+        )))
         .bind(connection_id)
         .bind(owner_id)
         .fetch_optional(&self.pool)
@@ -270,12 +271,12 @@ impl Database {
         report_if_waiting: &[OutboxEvent<'_>],
     ) -> Result<bool, PersistenceError> {
         let mut transaction = self.pool.begin().await.map_err(PersistenceError::Query)?;
-        let waiting: Option<bool> = sqlx::query_scalar(&format!(
+        let waiting: Option<bool> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
             "select state = 'connecting' and (channel <> 'sync' or logged_in_at is not null)
              from notes.connections
              where connection_id = $1 and owner_id = $2 and {HOLDS_VAULT_KEY}
              for update"
-        ))
+        )))
         .bind(connection_id)
         .bind(owner_id)
         .fetch_optional(&mut *transaction)
@@ -293,11 +294,13 @@ impl Database {
         .await
         .map_err(PersistenceError::Query)?;
         for table in ["notes.connection_secrets", "notes.connection_blobs"] {
-            sqlx::query(&format!("delete from {table} where connection_id = $1"))
-                .bind(connection_id)
-                .execute(&mut *transaction)
-                .await
-                .map_err(PersistenceError::Query)?;
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "delete from {table} where connection_id = $1"
+            )))
+            .bind(connection_id)
+            .execute(&mut *transaction)
+            .await
+            .map_err(PersistenceError::Query)?;
         }
         insert_outbox(&mut transaction, event).await?;
         if waiting {
@@ -508,7 +511,7 @@ impl Database {
 
     async fn connect_operations(
         &self,
-        filter: &str,
+        filter: &'static str,
         connection_id: Option<Uuid>,
     ) -> Result<Vec<ConnectOperation>, PersistenceError> {
         let query = format!(
@@ -516,8 +519,9 @@ impl Database {
              from notes.connections where {filter}
              order by created_at"
         );
-        let mut query =
-            sqlx::query_as::<_, (Uuid, Uuid, Option<Uuid>, String, String, String)>(&query);
+        let mut query = sqlx::query_as::<_, (Uuid, Uuid, Option<Uuid>, String, String, String)>(
+            sqlx::AssertSqlSafe(query),
+        );
         if let Some(connection_id) = connection_id {
             query = query.bind(connection_id);
         }

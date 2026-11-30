@@ -284,9 +284,9 @@ async fn login_expiry_before_its_record_reports_once() {
 
 /// Rename the column `from` of `notes.connections` to `to`.
 async fn rename(fixture: &TestDatabase, from: &str, to: &str) {
-    sqlx::query(&format!(
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         "alter table notes.connections rename column {from} to {to}"
-    ))
+    )))
     .execute(fixture.pool())
     .await
     .expect("the column is renamed");

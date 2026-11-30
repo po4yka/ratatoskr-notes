@@ -333,7 +333,7 @@ fn hash_file(path: &Path) -> std::io::Result<(String, u64)> {
         hasher.update(bytes);
         length += u64::try_from(read).map_err(std::io::Error::other)?;
     }
-    Ok((format!("{:x}", hasher.finalize()), length))
+    Ok((hex::encode(hasher.finalize()), length))
 }
 
 /// Copy `input` to a new file at `staging` and hash it in the same pass. Returns the lowercase hex
@@ -362,7 +362,7 @@ fn copy_and_hash(mut input: &File, staging: &Path) -> std::io::Result<(String, u
         length += u64::try_from(read).map_err(std::io::Error::other)?;
     }
     output.sync_all()?;
-    Ok((format!("{:x}", hasher.finalize()), length))
+    Ok((hex::encode(hasher.finalize()), length))
 }
 
 #[cfg(test)]

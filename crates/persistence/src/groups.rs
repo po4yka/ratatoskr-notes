@@ -28,11 +28,11 @@ impl FileTransaction {
         &mut self,
         group_id: Uuid,
     ) -> Result<Vec<WriteRow>, PersistenceError> {
-        sqlx::query_as(&format!(
+        sqlx::query_as(sqlx::AssertSqlSafe(format!(
             "select {WRITE_COLUMNS} from notes.writes
              where connection_id = $1 and group_id = $2
              order by position"
-        ))
+        )))
         .bind(self.connection_id)
         .bind(group_id)
         .fetch_all(&mut *self.transaction)
@@ -175,11 +175,11 @@ impl Database {
         connection_id: Uuid,
         group_id: Uuid,
     ) -> Result<Vec<WriteRow>, PersistenceError> {
-        sqlx::query_as(&format!(
+        sqlx::query_as(sqlx::AssertSqlSafe(format!(
             "select {WRITE_COLUMNS} from notes.writes
              where connection_id = $1 and group_id = $2
              order by position"
-        ))
+        )))
         .bind(connection_id)
         .bind(group_id)
         .fetch_all(self.pool())

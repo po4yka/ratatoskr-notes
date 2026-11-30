@@ -36,12 +36,12 @@ ratatoskr-blob-transfer-contracts = { git = "https://github.com/po4yka/ratatoskr
 # No `migrate` feature: the schema is one file, `include_str!`d into the binary by
 # `ratatoskr-notes-persistence`, so a deployment cannot drift from its schema and there is no
 # ledger to record (development status: no migrations; a schema change edits `schema.sql` in place).
-sqlx = { version = "0.8.6", default-features = false, features = [
-    "runtime-tokio", "tls-rustls-ring", "postgres", "uuid",
+sqlx = { version = "0.9.1", default-features = false, features = [
+    "runtime-tokio", "tls-rustls-ring", "postgres", "uuid", "json",
 ] }
 
 # ---- async runtime and HTTP ----
-tokio = { version = "1.46", features = ["rt-multi-thread", "macros", "signal", "net", "time", "sync", "fs", "io-util", "process"] }
+tokio = { version = "1.54", features = ["rt-multi-thread", "macros", "signal", "net", "time", "sync", "fs", "io-util", "process"] }
 # TaskTracker and CancellationToken: the service waits for the connects that run when it stops, and
 # tells each one to fail its login (workspace task 5.17).
 # `io`: the read route streams the bytes of a blob without a copy in memory.
@@ -66,14 +66,17 @@ rustix = { version = "1.1.6", default-features = false, features = ["std", "fs",
 
 # ---- working tree and blob root ----
 # The SHA-256 of a revision (workspace design D7). RustCrypto, pure Rust; sqlx already depends on it.
-sha2 = { version = "0.10", default-features = false, features = ["std"] }
+sha2 = { version = "0.11", default-features = false }
+# Lower-case hex of a SHA-256 digest. sha2 0.11 returns a `hybrid-array` output that has no `{:x}`
+# format; sqlx-postgres and the contracts already depend on this crate.
+hex = { version = "0.4.3", default-features = false, features = ["alloc"] }
 # The watcher of a working tree reads inotify on Linux (workspace design D3), through the tokio
 # reactor. No second thread and no unsafe code in this repository.
 inotify = { version = "0.11", default-features = false, features = ["stream"] }
 
 # ---- the index of a note (workspace design D8) ----
 # Paths and link text are compared and published in Unicode NFC.
-unicode-normalization = { version = "0.1.25", default-features = false, features = ["std"] }
+unicode-normalization = { version = "0.1.26", default-features = false, features = ["std"] }
 # Unicode default case folding, for the path key of a file (workspace design D7).
 caseless = "0.2.2"
 # CommonMark, to find the code, the HTML comments, the math and the Markdown links of a note. The
@@ -88,7 +91,7 @@ similar = { version = "3.2", default-features = false, features = ["std"] }
 # ---- the bus ----
 # The outbox relay publishes to JetStream under the NOTES identity, with its own inbox prefix
 # (workspace spec fleet-bus-topology). The version of the other services of the fleet.
-async-nats = "0.50.0"
+async-nats = "0.53.0"
 
 # ---- configuration ----
 figment = { version = "0.10", features = ["env"] }
@@ -97,11 +100,11 @@ secrecy = { version = "0.10", features = ["serde"] }
 # ---- telemetry ----
 tracing            = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["std", "registry", "env-filter", "fmt", "json", "ansi"] }
-metrics-exporter-prometheus = { version = "0.17", default-features = false }
+metrics-exporter-prometheus = { version = "0.18", default-features = false }
 
 # ---- identifiers, serialization and errors ----
 # `v4`: the random part of an upload resumption token (at least 128 bits of entropy).
-uuid       = { version = "1.11", features = ["v4", "v7", "serde"] }
+uuid       = { version = "1.29", features = ["v4", "v7", "serde"] }
 # The expiry instant of an upload session; `ratatoskr-identifiers` already depends on it.
 jiff       = { version = "0.2", default-features = false, features = ["std"] }
 serde      = { version = "1.0", features = ["derive"] }

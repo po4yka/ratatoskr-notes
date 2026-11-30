@@ -387,7 +387,7 @@ fn set_property(
     let Some(changed) = crate::property::change(&bytes, key, value.as_ref()) else {
         return Ok(Step::Unsupported);
     };
-    let digest = format!("{:x}", Sha256::digest(&changed));
+    let digest = hex::encode(Sha256::digest(&changed));
     if changed != bytes {
         let part = blobs.create_part()?;
         std::fs::write(&part, &changed)?;
@@ -509,7 +509,7 @@ fn hash_at(
         }
         hasher.update(buffer.get(..read).unwrap_or_default());
     }
-    Ok((Some(format!("{:x}", hasher.finalize())), Some(file)))
+    Ok((Some(hex::encode(hasher.finalize())), Some(file)))
 }
 
 /// The error number of a link where none may be.
@@ -591,7 +591,7 @@ mod tests {
     const WRITES: usize = 1_000;
 
     fn sha256(bytes: &[u8]) -> String {
-        format!("{:x}", Sha256::digest(bytes))
+        hex::encode(Sha256::digest(bytes))
     }
 
     /// The hashes that a reader saw while `write` replaced the file `WRITES` times with old and
