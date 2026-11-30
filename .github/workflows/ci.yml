@@ -29,9 +29,9 @@ jobs:
     # runtime-checked queries, so this suite is what verifies them.
     services:
       postgres:
-        # Pinned by digest, not by tag. `postgres:17` as it stood on 2026-08-19 (PostgreSQL 17.11),
+        # Pinned by digest, not by tag. `postgres:17` as it stood on 2026-11-30 (PostgreSQL 17.12),
         # byte-identical to ratatoskr-platform/ci.yml and ratatoskr-vault/ci.yml.
-        image: postgres:17@sha256:e38411452a464af89e5adadb8d223bf53b898d47d6ef918b2d58c08707350449
+        image: postgres:17@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9
         env:
           POSTGRES_USER: notes
           POSTGRES_PASSWORD: notes
@@ -62,15 +62,15 @@ jobs:
       - name: Show the pinned toolchain
         run: rustup show           # rust-toolchain.toml is the only supported toolchain
 
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
       - name: Start disposable JetStream
         run: |
           # A service container cannot pass `-js`, so the broker is started as a step. The digest is
-          # `nats:2.15.0-alpine` as it stood on 2026-10-10, byte-identical to ratatoskr-claude/ci.yml.
+          # `nats:2.15.3-alpine` as it stood on 2026-11-30, byte-identical to ratatoskr-claude/ci.yml.
           docker run -d --name notes-ci-nats \
             -p 127.0.0.1:4222:4222 \
-            nats@sha256:ac8f88a6494bffc2c2a5289a0ca61cb28a9145c11ba5677cf24265d07f46d8d4 \
+            nats@sha256:558394a23dd3c36f2d3a64b51865fd09908010e80a542cea5e75c2af543ed62a \
             -js
           for attempt in $(seq 1 30); do
             if bash -c 'exec 3<>/dev/tcp/127.0.0.1/4222'; then
@@ -128,7 +128,7 @@ jobs:
         run: rustup show           # rust-toolchain.toml is the only supported toolchain
 
       # Reads RustSec, the licence set, duplicate versions and the source policy.
-      - uses: taiki-e/install-action@ab6895351a88b908e96a4697860d4ffea5e57dbe # v2.87.27
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
           tool: cargo-deny
       - run: cargo deny check

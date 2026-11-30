@@ -9,10 +9,10 @@
 # or point the suite elsewhere with `NOTES_TEST_DATABASE_URL`.
 services:
   postgres:
-    # Pinned by digest, not by tag. Digest of `postgres:17` as of 2026-08-22, byte-identical to
+    # Pinned by digest, not by tag. Digest of `postgres:17` (17.12) as of 2026-11-30, byte-identical to
     # ratatoskr-platform/compose.yaml and ratatoskr-vault/compose.yaml, so one pull serves every
     # repository.
-    image: postgres:17@sha256:e38411452a464af89e5adadb8d223bf53b898d47d6ef918b2d58c08707350449
+    image: postgres:17@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9
     container_name: ratatoskr-notes-postgres
     environment:
       POSTGRES_USER: notes
