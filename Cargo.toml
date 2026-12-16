@@ -21,16 +21,16 @@ ratatoskr-notes-persistence = { version = "0.1.0", path = "crates/persistence" }
 # ---- fleet contracts ----
 # One revision for every `ratatoskr-*` git dependency: Cargo treats two revisions of one git
 # repository as two different crates, so a mixed pin would split the envelope types in two.
-# 66bdb0c is the one contracts revision of the fleet. It includes the SITE-028 build identity
+# a742aed is the one contracts revision of the fleet. It includes the SITE-028 build identity
 # and the OBS-024 write/conflict types beside the OBS-023 notes types.
-ratatoskr-error-contracts = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "6d0c927a2c21e54f93b2d293c809460d7119320f" }
-ratatoskr-event-envelope  = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "6d0c927a2c21e54f93b2d293c809460d7119320f" }
-ratatoskr-identifiers     = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "6d0c927a2c21e54f93b2d293c809460d7119320f" }
-ratatoskr-notes-contracts = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "6d0c927a2c21e54f93b2d293c809460d7119320f" }
+ratatoskr-error-contracts = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "a742aed1a60762d87cd07be516c56dd34564e0d2" }
+ratatoskr-event-envelope  = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "a742aed1a60762d87cd07be516c56dd34564e0d2" }
+ratatoskr-identifiers     = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "a742aed1a60762d87cd07be516c56dd34564e0d2" }
+ratatoskr-notes-contracts = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "a742aed1a60762d87cd07be516c56dd34564e0d2" }
 # The report of the connect operation, `platform.operation.reported.v1` (workspace design D10).
-ratatoskr-operation-contracts = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "6d0c927a2c21e54f93b2d293c809460d7119320f" }
+ratatoskr-operation-contracts = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "a742aed1a60762d87cd07be516c56dd34564e0d2" }
 # The blob receipt of the device channels: the shared chunked, resumable transfer contract.
-ratatoskr-blob-transfer-contracts = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "6d0c927a2c21e54f93b2d293c809460d7119320f" }
+ratatoskr-blob-transfer-contracts = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "a742aed1a60762d87cd07be516c56dd34564e0d2" }
 
 # ---- persistence ----
 # No `migrate` feature: the schema is one file, `include_str!`d into the binary by
@@ -86,7 +86,7 @@ pulldown-cmark = { version = "0.13.6", default-features = false }
 yaml-rust2 = { version = "0.13", default-features = false }
 # The line diff under the three-way merge proposal of a text conflict (OBS-024 design D2). Myers
 # with a deadline, no dependencies with `std` alone.
-similar = { version = "3.2", default-features = false, features = ["std"] }
+similar = { version = "3.3", default-features = false, features = ["std"] }
 
 # ---- the bus ----
 # The outbox relay publishes to JetStream under the NOTES identity, with its own inbox prefix
@@ -100,13 +100,13 @@ secrecy = { version = "0.10", features = ["serde"] }
 # ---- telemetry ----
 tracing            = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["std", "registry", "env-filter", "fmt", "json", "ansi"] }
-metrics-exporter-prometheus = { version = "0.18", default-features = false }
+metrics-exporter-prometheus = { version = "0.19", default-features = false }
 
 # ---- identifiers, serialization and errors ----
 # `v4`: the random part of an upload resumption token (at least 128 bits of entropy).
 uuid       = { version = "1.29", features = ["v4", "v7", "serde"] }
 # The expiry instant of an upload session; `ratatoskr-identifiers` already depends on it.
-jiff       = { version = "0.2", default-features = false, features = ["std"] }
+jiff       = { version = "1.1", default-features = false, features = ["std"] }
 serde      = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 thiserror  = "2.0"
