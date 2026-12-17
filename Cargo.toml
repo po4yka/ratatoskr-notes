@@ -37,7 +37,7 @@ ratatoskr-blob-transfer-contracts = { git = "https://github.com/po4yka/ratatoskr
 # `ratatoskr-notes-persistence`, so a deployment cannot drift from its schema and there is no
 # ledger to record (development status: no migrations; a schema change edits `schema.sql` in place).
 sqlx = { version = "0.9.1", default-features = false, features = [
-    "runtime-tokio", "tls-rustls-ring", "postgres", "uuid", "json",
+    "runtime-tokio", "tls-rustls-aws-lc-rs", "postgres", "uuid", "json",
 ] }
 
 # ---- async runtime and HTTP ----
@@ -91,7 +91,7 @@ similar = { version = "3.3", default-features = false, features = ["std"] }
 # ---- the bus ----
 # The outbox relay publishes to JetStream under the NOTES identity, with its own inbox prefix
 # (workspace spec fleet-bus-topology). The version of the other services of the fleet.
-async-nats = "0.53.0"
+async-nats = { version = "0.53.0", default-features = false, features = ["server_2_10", "server_2_11", "server_2_12", "server_2_14", "service", "aws-lc-rs", "jetstream", "nkeys", "crypto", "object-store", "kv", "websockets", "nuid"] }
 
 # ---- configuration ----
 figment = { version = "0.10", features = ["env"] }
