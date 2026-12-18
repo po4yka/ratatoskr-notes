@@ -35,20 +35,24 @@ is the single most common resource-exhaustion bug in binary parsers.
 ```rust
 const MAX_CHUNK_BYTES: u32 = 64 * 1024 * 1024; // 64 MiB
 
-fn read_chunk(declared_len: u32) -> Result<Vec<u8>, ParseError> {
+fn read_chunk(declared_len: u32, remaining: usize) -> Result<Vec<u8>, ParseError> {
     if declared_len > MAX_CHUNK_BYTES {
         return Err(ParseError::TooLarge {
             declared: declared_len,
             cap: MAX_CHUNK_BYTES,
         });
     }
-    Ok(vec![0u8; declared_len as usize])
+    let n = usize::try_from(declared_len)
+        .ok()
+        .filter(|&n| n <= remaining)
+        .ok_or(ParseError::Truncated { declared: declared_len, remaining })?;
+    Ok(vec![0u8; n])
 }
 ```
 
-Cross-check the declared length against the real remaining input where the
-format allows it. A length field that exceeds the file is a malformed file, not
-a large allocation.
+`remaining` is the count of input bytes not yet read. Check the declared length
+against it before you allocate, wherever the format gives that count. A length
+field that exceeds the file is a malformed file, not a large allocation.
 
 Use checked arithmetic for every offset and length computation on untrusted
 values. `checked_add`, `checked_mul`, and `try_into` turn a silent wrap in
@@ -94,15 +98,20 @@ fn validate_coordinate(x: f64, y: f64) -> Result<(), ParseError> {
 Validate at the parse boundary, not at the point of use. A value that enters
 your domain types unvalidated will be used unvalidated somewhere.
 
-### Reject unknown schema versions and unknown fields
+### Reject unknown schema versions
 
-Accept only the schema identities and versions your reader implements. Reject
-unknown fields rather than ignoring them. A reader that silently accepts drift
-accepts attacker-chosen fields, and it hides format-version mismatches until a
-later stage fails in a worse place.
+Accept only the schema identities and versions your reader implements. A reader
+that silently accepts an unknown version hides a format mismatch until a later
+stage fails in a worse place.
 
-Do not add a legacy reader or a migration path as a hardening workaround. A
-second reader is a second attack surface.
+Unknown fields are a compatibility decision, not only a security one. Follow the
+encoding table of the `rust-serde` skill: `deny_unknown_fields` for a file a human
+writes, additive fields with `default` for a message a newer peer may send.
+
+For an authenticated container or an archive, do not add a legacy reader as a
+hardening workaround. A second reader of attacker-supplied bytes is a second
+attack surface. A planned migration of your own versioned data is a separate
+decision.
 
 ### Reject path traversal
 
@@ -116,11 +125,21 @@ not exist yet. A separate check followed by create also has a symlink race.
 
 Open the private staging root once as a directory handle. Walk and create every
 component relative to that handle. Disable symlink and reparse-point following
-on every operation. Use exclusive creation for the final file. On Linux, use
-`openat2` with `RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS`. Use equivalent
-directory-relative operations on other platforms. Reject archive symlink and
-hard-link entries. If the platform API cannot provide these semantics, do not
-extract an untrusted archive there.
+on every operation. Use exclusive creation for the final file. The standard
+library has no directory-relative file API, so use one of these crates:
+
+- **Portable: cap-std.** Open the root with
+  `cap_std::fs::Dir::open_ambient_dir(root, cap_std::ambient_authority())`. Create
+  directories with `Dir::create_dir` and files with `Dir::open_with` and an
+  `OpenOptions` that sets `create_new(true)`. A `Dir` refuses every path that
+  resolves outside it, through `..`, an absolute path, or a symlink.
+- **Linux only: rustix.** Call `rustix::fs::openat2(root_fd, name, oflags, mode,
+  ResolveFlags::BENEATH | ResolveFlags::NO_SYMLINKS)` for each component, with
+  `OFlags::CREATE | OFlags::EXCL` for the final file, and `rustix::fs::mkdirat`
+  for a directory. `openat2` needs Linux 5.6 or later; on `ENOSYS`, fail closed.
+
+Reject archive symlink and hard-link entries. If the platform API cannot provide
+these semantics, do not extract an untrusted archive there.
 
 A library `extract` or `unpack_in` helper is not a traversal gate. RustSec records an
 arbitrary file write in `zip` extraction (RUSTSEC-2025-0168) and a symlink-following
@@ -145,7 +164,11 @@ Apply all of these before you expose an extracted path to any consumer:
   whole archive. This is the decompression-bomb defense. A declared
   uncompressed size is attacker-controlled. Enforce the cap while you stream,
   not only against the declared value.
-- Verify CRC32 and any stronger digest the format carries.
+- Check CRC32 and format hashes for corruption. They do not authenticate
+  an archive when the sender controls both the data and the expected hash.
+  For authenticity, verify a signature with a trusted public key, a MAC with a
+  protected key, or a digest from an independent authenticated source.
+  Bind the expected identity and version to the verified content.
 - Validate the declared kind or type of every entry against what the consumer
   expects. Do not let one asset kind stand in for another.
 - Validate the complete reference graph before you hand anything to a consumer.
@@ -167,7 +190,8 @@ For formats that stream frames or chunks and end with a summary record:
 - Enforce a hard cap on the total envelope size.
 - Enforce a fixed, ordered chunk size for payload data. Reject out-of-order or
   duplicate chunks.
-- Authenticate every frame, and authenticate the terminal summary record.
+- Authenticate each frame and the terminal summary with a trusted key.
+  Bind the stream identity, position and record type to prevent substitution.
 - Verify the record counts, the byte counts, the content hashes, and the
   end-of-file marker against the summary.
 - **Authenticate before you mutate.** Complete verification first. Build a
@@ -207,8 +231,7 @@ object keys, archive entry names, and protocol field names. `FxHasher`, `FnvHash
 random secret, so an attacker can build a collision set offline. Use them only for internal
 keys. Use `ahash::RandomState` when the untrusted-key path is measured hot. It is seeded only
 while its default `runtime-rng` feature is on. Confirm that with
-`cargo tree --locked -e features -i ahash`. The `rust-hot-path` skill has the measurements,
-the seeding check, and the collision failure mode.
+`cargo tree --locked -e features -i ahash`.
 
 ## FFI boundary hardening
 
@@ -221,9 +244,8 @@ trust boundary.
 - **Return typed errors. Do not panic.** A panic that unwinds out of an
   `extern "C"` function aborts the process on Rust 1.81 and later. On earlier
   versions it is undefined behavior. Both outcomes destroy the caller. Make the
-  boundary function unable to panic, or catch the panic at the boundary, and map
-  every internal error into the boundary error type. See the `rust-panic-safety`
-  and `ffi-error-progress-cancel` skills.
+  boundary function unable to panic, or catch the panic with `catch_unwind` at the
+  boundary, and map every internal error into the boundary error type.
 - **Never expose raw pointers through a generated binding.** Handle-based
   object types from a binding generator are safe. A raw `*const u8` or
   `*mut u8` field in a boundary type is not.
@@ -243,8 +265,11 @@ Cover at minimum:
 - Path traversal sequences, absolute paths, and non-UTF-8 paths.
 - Non-finite and out-of-range numeric values.
 - A valid file with one flipped byte in the authenticated region.
+- A changed payload with a recomputed embedded checksum. Reject it before
+  live state changes. Also test the original authenticated input for success.
 - An oversized buffer at the FFI boundary.
 
-Add fuzz targets for every parser that reads a container format. See the
-`rust-test-tools` skill for fuzz and property-test setup, and the
-`rust-sanitizers-miri` skill for running those inputs under sanitizers.
+Add fuzz targets for every parser that reads a container format. Run each with
+`cargo +nightly fuzz run <target> -- -max_total_time=900`, which builds with
+AddressSanitizer by default; the `rust-test-tools` skill owns the fuzz setup, and the
+`rust-sanitizers-miri` skill owns runs under other sanitizers.

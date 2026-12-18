@@ -27,10 +27,10 @@ rg -c --type rust '\.unwrap\(\)|\.expect\(' \
   | sort -t: -k2 -rn | head -20
 
 # Directories that define extern functions.
-rg -l 'extern "(C|system)"' --type rust | xargs -n1 dirname | sort -u
+rg -l 'extern ("(C|system)"|fn)' --type rust | xargs -n1 dirname | sort -u
 
 # Crates that the boundary crate reaches: the rank 2 sites live here.
-cargo tree -p <boundary-crate> -e normal --prefix none
+cargo tree --locked -p <boundary-crate> -e normal --prefix none
 ```
 
 Record the number in the pull request, not in the skill. The number changes; the method does
@@ -43,14 +43,13 @@ unwraps inside an entry point. Rank the sites:
 
 | Rank | Site | Why |
 |---|---|---|
-| 1 | Inside an `extern` body, outside the guard | Kills the host process immediately |
+| 1 | Inside an `extern` body or a callback that a foreign runtime invokes, outside the guard | Aborts the host with `panic in a function that cannot unwind` (undefined behaviour below MSRV 1.81) |
 | 2 | On a code path an entry point calls, with input-derived data | Turns any malformed input into a crash |
 | 3 | In a `Drop` implementation | Double panic during unwinding aborts |
-| 4 | In a callback that a foreign runtime invokes | Unwinds into foreign frames |
-| 5 | In a spawned task or thread | Kills the task; may deadlock the waiter |
-| 6 | In startup code that runs once | Fails loudly and early; lowest risk |
+| 4 | In a spawned task or thread | Kills the task; may deadlock the waiter |
+| 5 | In startup code that runs once | Fails loudly and early; lowest risk |
 
-Fix rank 1 to 4 first. Leave rank 6 alone unless it is cheap.
+Fix rank 1 to 3 first. Leave rank 5 alone unless it is cheap.
 
 ## Step 3: replace by category
 
@@ -99,9 +98,9 @@ Use the `map_err` form when the length comes from input.
 
 ### Arithmetic
 
-Integer overflow panics in debug builds and wraps in release builds unless the profile sets
-`overflow-checks = true`. A wrapped length is worse than a panic, because it becomes a bad
-slice bound.
+Addition can wrap when `overflow-checks` is off. Signed `MIN / -1` and
+`MIN % -1` panic even with checks off. Check length arithmetic explicitly
+before you use the result as a slice bound.
 
 ```rust
 let end = offset.checked_add(len).ok_or(Error::Overflow)?;
@@ -116,7 +115,7 @@ input. You trade a small cost for a caught bug.
 no guard catches an abort.
 
 ```rust
-let mut buf = Vec::new();
+let mut buf: Vec<u8> = Vec::new();
 buf.try_reserve(len).map_err(|_| Error::TooLarge)?;
 ```
 
@@ -153,8 +152,8 @@ should still print a usable message.
 ## Step 4: roll out the lints
 
 Deny in one crate at a time. A workspace-wide `deny` on day one produces hundreds of
-findings and gets reverted. The `rust-lints` skill owns the workspace floor; this step adds the
-panic lints for crates on an FFI path.
+findings and gets reverted. The `rust-lints` skill owns the workspace floor in the root
+`[workspace.lints]` tables; this step adds the panic lints for crates on an FFI path.
 
 Order:
 
@@ -167,7 +166,7 @@ Order:
    panics defeats its own signature.
 6. `clippy::missing_panics_doc` on public APIs that keep a documented panic.
 
-Keep the workspace floor from the `rust-lints` skill unchanged. Every member inherits it:
+Keep the `[workspace.lints]` floor from the `rust-lints` skill unchanged. Every member inherits it:
 
 ```toml
 # Member Cargo.toml: inherit the floor unchanged.
@@ -214,7 +213,9 @@ cargo clippy --locked --workspace --all-targets -- -D warnings
 ```
 
 Add `--all-features` only when the features are additive. Otherwise run each supported feature
-set; the `cargo-workflows` skill owns that rule.
+set; the `cargo-workflows` skill owns that rule. With cargo-hack installed,
+`cargo hack check --locked -p <crate> --each-feature --exclude-all-features` runs one feature at
+a time.
 
 ## Step 5: the `#[expect]` contract
 
@@ -240,7 +241,7 @@ Rules:
 
 ## Typed errors on an FFI path
 
-The `rust-code-style` skill owns the `thiserror` and `anyhow` split. For a crate on an FFI path:
+The `rust-error-handling` skill owns the `thiserror` and `anyhow` split. For a crate on an FFI path:
 
 - Give the crate a typed public error. `anyhow::Result` or `Result<_, String>` in its public
   API forces the boundary to match on strings.
@@ -267,5 +268,5 @@ When you finish an audit, report these lines and nothing else:
 1. Total `.unwrap()`/`.expect()` in production code, before and after.
 2. The count on FFI-reachable paths, before and after.
 3. Crates that now deny `clippy::unwrap_used`.
-4. Every remaining rank 1 to 4 site, with the reason it stays.
+4. Every remaining rank 1 to 3 site, with the reason it stays.
 5. The lint command CI runs, so the next reviewer can reproduce the number.

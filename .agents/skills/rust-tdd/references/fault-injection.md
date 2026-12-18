@@ -4,7 +4,7 @@ Extended reference for the `rust-tdd` skill. Read this when you write a fake, or
 test error paths, retry logic, or cancellation.
 
 Contents: why a queue, reference implementation, target enum, a fake that consults the queue,
-outcome selection, scope rules, asserting that the fault fired.
+outcome selection, scope rules, asserting that the fault fired, a service-level fault test.
 
 ## Why a queue
 
@@ -151,7 +151,8 @@ impl Transport for FakeTransport {
             Some(FaultOutcome::Error) => Err(TransportError::Io),
             Some(FaultOutcome::Timeout) => Err(TransportError::Timeout),
             Some(FaultOutcome::Panic) => panic!("simulated fault: transport start"),
-            _ => Ok(()),
+            None => Ok(()),
+            Some(other) => panic!("FakeTransport::start does not model {other:?}"),
         }
     }
 
@@ -160,11 +161,47 @@ impl Transport for FakeTransport {
         *self.last_frame.lock().expect("fake lock poisoned") = Some(frame.to_vec());
         match self.faults.take(&TransportFault::Send) {
             Some(FaultOutcome::Error) => Err(TransportError::Io),
-            _ => Ok(frame.len()),
+            None => Ok(frame.len()),
+            Some(other) => panic!("FakeTransport::send does not model {other:?}"),
         }
     }
 }
 ```
+
+Never end the match with `_ => Ok(..)`. The queue already removed the entry, so an outcome the
+fake does not model passes as success, `faults.is_empty()` is true, and the test is a false
+green. Panic on every outcome the fake does not model.
+
+A silent peer needs a future that stays pending. Exercise the caller's deadline
+with paused Tokio time (`test-util`, `macros`, `time`, `sync` and `rt`). Substitute
+the production request function for `request`. Run `cargo test --locked peer_deadline`.
+An outer limit makes a missing inner timer fail. Check the elapsed time and the receiver drop on cancellation.
+
+```rust
+#[cfg(test)]
+mod tests {
+    use tokio::sync::oneshot;
+    use tokio::time::{Duration, Instant, timeout};
+
+    async fn request(peer: oneshot::Receiver<()>) -> Result<(), tokio::time::error::Elapsed> {
+        timeout(Duration::from_secs(3), peer).await?.expect("peer disconnected");
+        Ok(())
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn peer_deadline() {
+        let (peer, rx) = oneshot::channel();
+        let start = Instant::now();
+        let result = timeout(Duration::from_secs(5), request(rx)).await.expect("missing timer");
+        assert!(result.is_err());
+        assert_eq!(start.elapsed(), Duration::from_secs(3));
+        assert!(peer.is_closed());
+    }
+}
+```
+
+Both timers need a runtime thread that can poll. For a blocking poll, put a
+wall-clock limit on the test process in the runner or CI.
 
 ## Outcome selection
 
@@ -174,7 +211,7 @@ failure mode proves nothing about production behavior.
 | Outcome | Simulates | Expected behavior under test |
 |---|---|---|
 | `Error` | An I/O or protocol error returned as `Err` | The caller maps it to its own error type and does not panic |
-| `Timeout` | A peer that never answers | The caller times out, releases resources, and reports a timeout |
+| `Timeout` | The transport returns `Err(TransportError::Timeout)` immediately | The caller maps a transport error. This does not test its own deadline |
 | `Drop` | A silently discarded message | The caller retries or reports loss, and does not hang forever |
 | `Reset` | A connection reset by the peer | The caller tears down state and can be restarted |
 | `MalformedPayload` | A well-formed call that returns corrupt bytes | The decoder returns `Err`, and does not panic or index out of bounds |
@@ -230,3 +267,38 @@ fn send_retries_once_after_a_transient_error() {
     assert_eq!(transport.send_calls.load(Ordering::Relaxed), 2);
 }
 ```
+
+`faults.is_empty()` proves only that every `OneShot` fault fired. A `Persistent` entry stays in
+the queue whether it fired or not. For a `Persistent` fault, assert the call counter instead: a
+retry loop that gives up after 3 attempts must leave `send_calls` at 3.
+
+## A service-level fault test
+
+The test enqueues one fault, drives the service through its public API, and asserts the mapped
+error first, then the interaction:
+
+```rust
+use std::assert_matches;
+
+#[test]
+fn start_maps_transport_failure_to_service_error() {
+    let transport = Arc::new(FakeTransport::default());
+    transport.faults.enqueue(FaultSpec {
+        target: TransportFault::Start,
+        outcome: FaultOutcome::Error,
+        scope: FaultScope::OneShot,
+        message: Some("simulated start failure".to_owned()),
+        payload: None,
+    });
+
+    let service = Service::new(Arc::clone(&transport));
+
+    let error = service.start().expect_err("start must fail when the transport fails");
+    assert_matches!(error, ServiceError::Transport { .. });
+    assert_eq!(transport.start_calls.load(Ordering::Relaxed), 1);
+}
+```
+
+`std::assert_matches!` (Rust 1.96) prints the value that did not match. It is not in the
+prelude, so import it. Below MSRV 1.96, use `assert!(matches!(..))`, which prints only the
+expression text.

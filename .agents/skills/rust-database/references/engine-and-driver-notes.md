@@ -47,7 +47,7 @@ ALTER ROLE app_rw SET idle_in_transaction_session_timeout = '60s';
   next health check or first use. Expect that error and let the pool replace
   the connection.
 - Retry `40001` `serialization_failure` and `40P01` `deadlock_detected` by
-  default. `SKILL.md` names the opt-in cases. Do not match class `40` by prefix: it also holds `40002`
+  default. [Isolation and retry classification](isolation-and-retry.md) lists the opt-in cases. Do not match class `40` by prefix: it also holds `40002`
   `transaction_integrity_constraint_violation` and `40003`
   `statement_completion_unknown`.
 - `CREATE INDEX CONCURRENTLY` cannot run inside a transaction block. A failed
@@ -74,8 +74,19 @@ DROP INDEX CONCURRENTLY index_name;
 
 ## SQLite
 
-- `SQLITE_BUSY` means another connection holds a conflicting lock. Retry the
-  complete transaction.
+- Classify `SQLITE_BUSY` by phase. Retry a blocked `BEGIN IMMEDIATE` within
+  the deadline if no transaction started. After a statement failure or
+  `SQLITE_BUSY_SNAPSHOT`, confirm rollback before you repeat the transaction.
+- When another reader blocks an explicit `COMMIT`, SQLite keeps the transaction
+  open. Retry only `COMMIT` on that connection within the remaining budget.
+  Check `sqlite3_get_autocommit` or the driver equivalent first. Some drivers
+  consume the transaction handle or start a rollback on error. In that case
+  confirm rollback before replay. Discard an unusable connection. Reconcile an
+  unknown result by operation ID.
+- Test with two connections in rollback journal mode and a zero busy timeout.
+  Hold a read transaction. Update a counter on the writer. Require `SQLITE_BUSY`
+  at commit and check that the writer still sees one increment. Release the
+  reader. Commit again and check the stored counter from the reader.
 - `SQLITE_LOCKED` means a conflict inside the same connection. It points to a
   code defect, such as an unfinished statement, not to contention.
 - With shared cache, `SQLITE_LOCKED_SHAREDCACHE` is contention between
@@ -136,7 +147,12 @@ cargo sqlx prepare --workspace --check
 ```
 
 `sqlx migrate run` changes the database; the target rules in `SKILL.md` apply.
-`prepare --check` exits with 1 when the `.sqlx` query metadata needs an update.
+`prepare --check` needs `cargo install --locked sqlx-cli`. As of sqlx-cli 0.9.0 it
+connects to `DATABASE_URL` first, then runs `cargo check` with `SQLX_OFFLINE=false`, so
+the query macros run against that live database: apply every migration there first
+(`sqlx migrate run` on a disposable database). It exits with 1 when the `.sqlx` query
+metadata needs an update; a connection error is a setup failure, not stale
+metadata.
 
 ## tokio-postgres
 

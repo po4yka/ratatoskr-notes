@@ -20,7 +20,9 @@ output, use this transaction:
 6. Close handles that prevent replacement on the target platform.
 7. Commit with one platform-supported atomic no-replace or replace operation
    that matches the overwrite policy.
-8. Sync the parent directory on Unix when rename durability is required.
+8. Sync the parent directory on Unix when rename durability is required. If the
+   sync fails, report that the new output is visible and crash durability is unknown.
+   Leave the new destination in place.
 9. Remove a leftover temporary file on ordinary failure when safe.
 
 The temporary file must use the same filesystem as the destination. A rename
@@ -54,13 +56,16 @@ use std::hash::{BuildHasher, RandomState};
 use std::io::{self, Write};
 
 fn main() -> io::Result<()> {
-    let dir = std::env::temp_dir().join(format!("atomic-output-{}", std::process::id()));
-    fs::create_dir_all(&dir)?;
+    // RandomState starts from random keys, so these names are not predictable.
+    let keys = RandomState::new();
+    // create_dir fails when the name exists, so a planted directory or link is never used.
+    let dir_name = format!("atomic-output-{:016x}", keys.hash_one("dir"));
+    let dir = std::env::temp_dir().join(dir_name);
+    fs::create_dir(&dir)?;
     let dest = dir.join("out.txt");
     fs::write(&dest, "old")?;
 
-    // RandomState starts from random keys, so the name is not predictable.
-    let suffix = RandomState::new().hash_one(std::process::id());
+    let suffix = keys.hash_one("temp");
     let temp = dir.join(format!(".out.txt.{suffix:016x}.tmp"));
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);

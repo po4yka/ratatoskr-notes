@@ -9,7 +9,7 @@ Contents:
 - Configuration: `.cargo/mutants.toml` and `#[mutants::skip]`
 - Interpreting results: `mutants.out` files and exit codes
 - Writing mutation-resistant tests
-- Common false positives
+- When to exclude a survivor
 - CI workflow
 
 ## Running locally
@@ -110,7 +110,6 @@ that file, so that a developer can run `cargo mutants` with no extra options.
 test_tool = "nextest"   # only when every developer and CI job has cargo-nextest
 timeout_multiplier = 5.0
 minimum_test_timeout = 30
-exclude_re = ["impl Debug", "impl Display", "::fmt"]
 ```
 
 - `timeout_multiplier` — the test timeout as a multiple of the baseline test duration.
@@ -192,11 +191,12 @@ What each category means:
 
 ### Exit codes
 
-Gate CI on the exit code, not on a parsed report.
+Use the exit code for the mutation result. Exit code zero also covers an empty
+selection. When the job requires mutants, check the count in `mutants.json`.
 
 | Code | Meaning |
 |------|---------|
-| 0 | Every viable mutant was caught. |
+| 0 | Every viable mutant was caught, or no mutants matched. |
 | 1 | Usage error, for example a bad command-line argument. |
 | 2 | Some mutants survived. |
 | 3 | Some tests timed out. |
@@ -208,8 +208,27 @@ Gate CI on the exit code, not on a parsed report.
 Exit code 4 means your diagnosis stops here. Fix the normal test suite first. Treat any code
 outside this table as a tool failure, not as a test result.
 
-The triage steps for `missed.txt` are in `SKILL.md`. Record the reason for every exclude: an
-undocumented exclude hides that code from every later run.
+### Triage
+
+- A diff that only adds or changes tests gives no mutants, because `--in-diff` matches only the
+  code under test. For new tests of existing code, run
+  `cargo mutants --test-tool nextest --cargo-arg=--locked --file <source-file>` (or
+  `--package <crate>`).
+- cargo-mutants runs cargo without `--locked`. Pass `--cargo-arg=--locked`, or set
+  `additional_cargo_args = ["--locked"]` in `.cargo/mutants.toml`, not both: cargo rejects a
+  repeated `--locked`.
+- Results go to `<output>/mutants.out/`. Exit code 2 means some mutants survived. Exit code 4
+  means the tests fail before any mutation, so fix the suite first.
+
+With `--output target/`, triage `target/mutants.out/missed.txt`. It is the gate, not a score: cargo-mutants defines no
+threshold.
+
+1. For each missed mutant, read the function and the change. `target/mutants.out/diff/` holds each
+   change as a diff.
+2. If a test must catch the change, write a test that asserts the exact value or side effect.
+3. Exclude a survivor only after proving equivalence or locating an explicit
+   contract boundary. Use a narrow `exclude_re` or `#[mutants::skip]` and
+   record the reason next to it.
 
 ## Writing mutation-resistant tests
 
@@ -248,20 +267,16 @@ If a function has a side effect (it increments a counter, it emits a metric, it 
 record), assert that the effect happened. Otherwise the mutation that deletes the call
 survives.
 
-## Common false positives
+## When to exclude a survivor
 
-Suppress these with `exclude_re` in `.cargo/mutants.toml`, or with `#[mutants::skip]`. Do
-not write low-value tests for them.
-
-- **`Display` and `Debug` impls** — a mutated format string is not a real bug.
-- **Logging calls** — a changed argument to a `tracing::debug!` call does not affect
-  correctness.
-- **Unreachable branches** — `unreachable!()` in a match arm that the type system already
-  guards.
-- **Builder defaults** — the mutant survives only because every test overrides the field.
-- **Doctest-only behavior under nextest** — nextest does not run doctests, so under
-  `--test-tool nextest` a behavior that only a doctest checks shows as missed. Drop
-  `--test-tool nextest` for such a crate, or add a unit test.
+- Exercise the public constructor with no overrides. A changed default timeout
+  matters even if every existing test sets one. Check the actual default behavior.
+- Compare promised `Display` output and protocol text. Check required log fields
+  and redaction. Do not exclude all formatters, logs or FFI glue.
+- For an unreachable branch, identify the invariant that excludes the input.
+  Check that external input cannot bypass it.
+- Nextest does not run doctests. If only a doctest covers the behavior,
+  run cargo-mutants with `cargo test` or add a unit test before triage.
 
 ## CI workflow
 
@@ -281,7 +296,7 @@ on:
         description: "Space-separated package names. Empty means all workspace packages."
         required: false
       in_diff:
-        description: "true to mutate only the lines changed against main"
+        description: "true to require mutants on lines changed against the default branch"
         required: false
         default: "false"
 
@@ -318,9 +333,19 @@ jobs:
             diff_file="$RUNNER_TEMP/mutants.diff"
             git diff --no-ext-diff --binary \
               "origin/$DEFAULT_BRANCH...HEAD" > "$diff_file"
+            if [[ ! -s "$diff_file" ]]; then
+              echo "No changes against $DEFAULT_BRANCH. Select the published feature branch with --ref." >&2
+              exit 2
+            fi
             args+=(--in-diff "$diff_file")
           fi
           cargo mutants "${args[@]}"
+          if [[ "$IN_DIFF" == "true" ]]; then
+            jq -e 'type == "array" and length > 0' target/mutants.out/mutants.json >/dev/null || {
+              echo "No mutants matched the selected packages and changed lines." >&2
+              exit 2
+            }
+          fi
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: always()
         with:
@@ -331,9 +356,9 @@ jobs:
 
 Key details:
 
-- Pin every action to a full commit SHA with a version comment, and use node24 majors
-  (checkout v5 or later, upload-artifact v6 or later). GitHub runners removed Node 20 on
-  2026-09-23. The `cargo-workflows` skill owns these rules.
+- The `cargo-workflows` skill owns these rules: pin every action to a full commit SHA with a
+  version comment, and use node24 majors (`actions/checkout` v5 or later,
+  `actions/upload-artifact` v6 or later). GitHub runners removed Node 20 on 2026-09-23.
 - Install the Rust toolchain that `rust-toolchain.toml` pins, so that CI and local runs agree.
 - Install `cargo-nextest` and `cargo-mutants` from prebuilt binaries. A source install
   costs several minutes per run.
@@ -346,10 +371,12 @@ Key details:
   a subset. On a large workspace, rotate scheduled coverage over several shards so that
   each run stays inside the timeout.
 
-Trigger a manual run from the command line:
+Run the diff job against a published feature branch. Set `feature_branch` to
+its remote branch name. This mode requires at least one matching mutant.
+For a docs-only or test-only change, skip this job or request the full scope.
 
 ```bash
-gh workflow run mutation-testing.yml \
+gh workflow run mutation-testing.yml --ref "$feature_branch" \
   -f packages="my-parser my-codec" \
   -f in_diff=true
 ```

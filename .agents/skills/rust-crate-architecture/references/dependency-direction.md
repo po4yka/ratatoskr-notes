@@ -30,6 +30,34 @@ This lists every workspace member with its manifest path, version, features, and
 targets. Nothing else is authoritative. A diagram, a README, and a comment are
 all evidence of the past.
 
+To list direct edges between workspace members, resolve all features without a target
+filter. Cargo then includes target-specific dependencies. Match the resolved package IDs:
+a declaration can name a registry package that a workspace patch supplies locally.
+
+```bash
+python3 - <<'PYTHON'
+import json
+import subprocess
+
+data = json.loads(subprocess.check_output(
+    ["cargo", "metadata", "--locked", "--all-features", "--format-version", "1"]
+))
+members = set(data["workspace_members"])
+names = {p["id"]: p["name"] for p in data["packages"] if p["id"] in members}
+for node in data["resolve"]["nodes"]:
+    if node["id"] not in members:
+        continue
+    for dep in node["deps"]:
+        if dep["pkg"] in members:
+            for entry in dep["dep_kinds"]:
+                print(f"{names[node['id']]} -> {names[dep['pkg']]} "
+                      f"[{entry['kind'] or 'normal'}, {entry['target'] or 'all targets'}]")
+PYTHON
+```
+
+If resolution fails, inspect the error. An empty report from a failed command gives no
+evidence about dependency direction.
+
 ### 2. Assign one layer to every crate
 
 Write the table down. One row per crate, one layer per crate. A crate you cannot
@@ -47,13 +75,13 @@ Use these questions in order:
 ### 3. Check every edge
 
 Compare the workspace edge list from
-[SKILL.md](../SKILL.md#read-the-graph-from-cargo) with the table. It lists every
-direct edge between path crates, including optional and target-gated ones. Then
+[Build the inventory](#1-build-the-inventory) with the table. It includes resolved optional
+and target-gated edges between workspace members. Then
 read the forward tree of each crate, which adds the transitive and third-party
 crates:
 
 ```bash
-cargo tree --locked -p <crate> -e normal,build --target all
+cargo tree --locked --all-features -p <crate> -e normal,build --target all
 ```
 
 Include build-dependencies: build scripts can compile native code, read the
@@ -65,7 +93,7 @@ legitimately depend on a higher-layer harness. Keep `--target all`: without it,
 Then check the reverse direction for the crates that must stay shared:
 
 ```bash
-cargo tree --locked --workspace -i <foundation-crate> --target all
+cargo tree --locked --workspace --all-features -i <foundation-crate> --target all
 ```
 
 A foundation crate should have many dependents. An adapter crate should have
@@ -99,7 +127,10 @@ Move the type down. This is the common case and the cheapest fix.
    needs a conversion in both directions and always drifts.
 3. Delete the upward dependency from the lower crate.
 4. Add the new dependency to both former sides.
-5. Run `cargo tree -e normal` on both crates and confirm the tree shrank.
+5. Run `cargo tree --locked -p <lower-crate> -e normal,build --target all` and
+   confirm that the higher crate is gone from it. Only the lower crate's tree
+   shrinks: the higher crate keeps its edge to the lower crate and gains the
+   edge to the crate that now holds the type.
 
 Do not move a type that carries I/O, a handle, or a runtime type in a field. It
 is not a Layer 0 type; you need Fix B.
@@ -164,7 +195,7 @@ Procedure that keeps the diff reviewable:
 1. **Cut along the module boundary that already exists.** If no module boundary
    matches the split, do the module refactor first, in its own commit.
 2. **Create the new crate** with the
-   [checklist in SKILL.md](../SKILL.md#creating-a-new-crate). The new crate goes
+   [new-crate checklist](new-crate.md). The new crate goes
    at the layer of the extracted code, which is usually lower than the original.
 3. **Move files unchanged.** Use `git mv` so the history follows. Do not rename,
    reformat, or fix anything while moving. A move commit with no content change
@@ -215,13 +246,17 @@ dependent, and exposes no separate unsafe policy, feature set, or target set.
 
 A crate that nothing depends on still costs build time and review attention.
 
+Inspect the reverse tree, including build and dev dependencies, optional features and
+target-specific dependencies. Use the member's full package ID if its name is ambiguous.
+
 ```bash
-# Must print nothing. The edge list includes dev, build, optional, and
-# target-gated edges. cargo tree -i does not: it resolves only default features.
-cargo metadata --locked --no-deps --format-version 1 \
-  | jq -r '.packages[] | .name as $n | .dependencies[] | select(.path != null)
-           | "\($n) -> \(.name) [\(.kind // "normal")]"' | grep -- '-> <crate> '
+cargo tree --locked --workspace --all-features --target all -i <crate>
 ```
+
+For a member with no dependents, the successful command prints only that member.
+Stop on a resolution error or any dependent. Check the root manifest and Cargo
+configuration for `[patch]` entries that point at the member, including unused patches.
+Check build scripts, packaging and CI for consumers of its artifacts outside Cargo's graph.
 
 Then remove, in one commit: the directory, the `members` entry, the
 `[workspace.dependencies]` entry, any dependency line in other members, any
@@ -267,7 +302,8 @@ Rules:
   cargo tree --locked -p <crate> -e normal --features <feature>
   ```
 
-The `cargo-workflows` skill covers feature unification and lockfile effects.
+The `cargo-workflows` skill covers feature unification and lockfile effects;
+`cargo tree --locked -e features -i <dep>` shows which crate enables a feature.
 
 ## Granularity
 
@@ -285,9 +321,9 @@ Guidance:
 - Generic-heavy code monomorphizes in the consumer, so moving it to its own
   crate does not remove that work from the consumer's rebuild. Split for API
   clarity there, not for build time.
-- Measure before and after with `cargo build --timings`. Reason about a
-  compile-time claim only with a report in front of you. The `rust-performance`
-  skill covers the measurement discipline.
+- Measure before and after with `cargo build --locked --timings`; the
+  `rust-performance` skill covers the measurement discipline. Reason about a
+  compile-time claim only with a report in front of you.
 
 ## Cross-stack sharing decision table
 

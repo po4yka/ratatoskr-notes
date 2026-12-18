@@ -4,6 +4,7 @@
 - [Notes on the strict template](#notes-on-the-strict-template)
 - [Pragmatic baseline](#pragmatic-baseline-for-an-existing-workspace): the start for an
   existing workspace with a backlog.
+- [Escalation ladder](#escalation-ladder): the next step up from the baseline.
 
 Both tables belong in the workspace root manifest. Every member inherits them with
 `[lints] workspace = true`.
@@ -20,7 +21,7 @@ missing_docs                 = "warn"
 unused_lifetimes             = "warn"
 unreachable_pub              = "warn"
 elided_lifetimes_in_paths    = "warn"
-let_underscore_drop          = "deny"   # catches `let _ = guard;` swallowing Drop
+let_underscore_drop          = "deny"   # `let _ = make_guard();` drops the guard at once
 dropping_references          = "deny"   # drop(&guard) does nothing; only drop(guard) releases
 unconditional_recursion      = "deny"   # warn by default; catches a body that calls only itself
 non_ascii_idents             = "deny"
@@ -35,9 +36,19 @@ all                          = { level = "deny",  priority = -1 }
 pedantic                     = { level = "warn",  priority = -1 }
 nursery                      = { level = "warn",  priority = -1 }
 cargo                        = { level = "warn",  priority = -1 }
+# Under -D warnings (clippy 1.99.1), two lints of `cargo` fail builds that have no defect:
+# multiple_crate_versions fires once two versions of one crate enter Cargo.lock, which most
+# `cargo update` runs cause, so it is off here and cargo-deny judges duplicates.
+# cargo_common_metadata fires on each crate without `publish = false` that lacks description,
+# license, repository, readme, keywords, or categories.
+multiple_crate_versions      = "allow"
+# nursery's redundant_pub_crate asks for `pub` where rustc's unreachable_pub asks for
+# `pub(crate)`, so with both on no visibility is green. Keep unreachable_pub.
+redundant_pub_crate          = "allow"
 
 # Highest-value promotions. An explicit entry keeps the lint on if its group is relaxed later.
-mem_forget                   = "deny"   # forget on a Drop type is data loss
+# std::mem::forget is denied by disallowed-methods in clippy.toml. Do not add mem_forget
+# as well: each call site then reports two errors.
 undocumented_unsafe_blocks   = "deny"   # every unsafe block needs a // SAFETY: comment
 multiple_unsafe_ops_per_block = "deny" # one SAFETY: comment per operation, not per block
 missing_safety_doc           = "deny"   # a # Safety section on every pub unsafe fn
@@ -58,7 +69,6 @@ large_enum_variant           = "warn"   # fires on the size DIFFERENCE between t
 result_large_err             = "warn"   # warn by default; fires when the Err variant reaches 128 bytes
 exhaustive_enums             = "warn"   # require #[non_exhaustive] on a pub enum
 exhaustive_structs           = "warn"
-inefficient_to_string        = "warn"
 disallowed_methods           = "deny"
 disallowed_types             = "deny"
 str_to_string                = "warn"
@@ -94,11 +104,23 @@ bare_urls                    = "warn"
 
 ## Notes on the strict template
 
+- `unreachable_pub` and the nursery lint `clippy::redundant_pub_crate` contradict each other on
+  an item in a private module: `pub fn` fires the first ("consider restricting its visibility:
+  `pub(crate)`"), and `pub(crate) fn` fires the second ("consider using: `pub`"), clippy 0.1.99.
+  The template allows `redundant_pub_crate`, so the `pub(crate)` level that the
+  `rust-code-style` skill prescribes stays green.
 - Under `-D warnings`, `warn` and `deny` both fail the gate. `deny` also stops a local
   `cargo build`, so it suits lints that are never acceptable, even for a moment.
 - `clippy::string_to_string` was deprecated in clippy 1.91; `implicit_clone` covers it. Clippy
   0.1.98 reports `lint clippy::string_to_string has been removed`. Do not re-add it.
-- Add the async lints only when the workspace runs an async runtime, and the pointer and FFI
+- `clippy::inefficient_to_string` is not in either table. It fires only when the MSRV is below
+  1.82, where `to_string()` on `&&str` skips the specialized impl, so it can never fire in an
+  edition 2024 crate (rust-version 1.85 or later). `implicit_clone` catches `to_string()` on a
+  `&&String` (clippy 0.1.99).
+- `clippy::unwrap_in_result` checks `unwrap` and `expect` on a `Result` only; an `Option` unwrap
+  in a function that returns `Result` passes it (clippy 0.1.99). `unwrap_used` still catches it.
+- `all = "deny"` already denies the `await_holding_*` lints, which are in `clippy::suspicious`.
+  Pin them by name only when the workspace runs an async runtime. Add the pointer and FFI
   lints only when it contains `unsafe` pointer work. Both blocks are in
   [lint-catalog.md](lint-catalog.md).
 - `unconditional_recursion` is warn-by-default, so the strict template must
@@ -132,7 +154,6 @@ cloned_instead_of_copied            = "warn"
 explicit_iter_loop                  = "warn"
 explicit_into_iter_loop             = "warn"
 implicit_clone                      = "warn"
-inefficient_to_string               = "warn"
 map_unwrap_or                       = "warn"
 redundant_closure_for_method_calls  = "warn"
 semicolon_if_nothing_returned       = "warn"
@@ -152,3 +173,15 @@ unsafe_op_in_unsafe_fn = "deny"
 
 This baseline is a starting point, not a destination. Record which strict lints
 are still off and why. Then follow [Add or tighten a lint](../SKILL.md#add-or-tighten-a-lint).
+
+## Escalation ladder
+
+Take each step through the SKILL.md loop "Add or tighten a lint".
+
+| Step | Precondition | Move |
+|------|--------------|------|
+| Add `unwrap_used` at `warn` | Existing sites carry a per-site `expect`. `allow-unwrap-in-tests` exempts tests. | Every new call site then needs a reason. The `rust-discipline` skill owns the policy. |
+| `unwrap_used` `warn` to `deny` in one crate | That crate has zero remaining sites | Add `#![deny(clippy::unwrap_used)]` to that crate. Keep the workspace at `warn` until every crate is clean. |
+| Add `expect_used` to one crate | No panic may leave that crate, for example an FFI adapter | Add it per crate, not to the workspace table: a documented `.expect("<invariant>")` is allowed elsewhere. |
+| Lower `type-complexity-threshold` or `too-many-arguments-threshold` | The workspace is clean at the current value | Step down. Do not raise it for a bridge layer; [triage.md](triage.md) has the `extern` and `native_method!` cases. |
+| Unsafe-documentation lints to `deny` | Every `unsafe` block has a `// SAFETY:` comment | Promote `undocumented_unsafe_blocks` and `multiple_unsafe_ops_per_block`. |

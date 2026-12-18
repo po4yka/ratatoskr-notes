@@ -6,7 +6,7 @@ Reference material for `SKILL.md`. Read the section that matches the code you wr
 
 - [Cancel safety is an untyped invariant](#cancel-safety-is-an-untyped-invariant)
 - [Library method cancel-safety table](#library-method-cancel-safety-table)
-- [Spawn-and-join firewall for critical sections](#spawn-and-join-firewall-for-critical-sections)
+- [Task ownership and durable effects](#task-ownership-and-durable-effects)
 - [Disabled select! branches](#disabled-select-branches)
 - [CancellationToken idioms](#cancellationtoken-idioms)
 - [Task sets and supervision](#task-sets-and-supervision)
@@ -14,48 +14,63 @@ Reference material for `SKILL.md`. Read the section that matches the code you wr
 - [block_in_place starves join! branches](#block_in_place-starves-join-branches)
 - [broadcast receivers and Lagged](#broadcast-receivers-and-lagged)
 - [Async-Drop contracts of pooled resource libraries](#async-drop-contracts-of-pooled-resource-libraries)
+- [Completion checklist](#completion-checklist)
 
 ## Cancel safety is an untyped invariant
 
-A future is **cancel safe** if and only if dropping it between any two `.await` points leaves
-observable state consistent. No signature expresses the property. `async fn f(...)` looks the
-same whether `f` is safe to cancel between its internal `.await`s or not. The borrow checker and
-Clippy do not help. The information lives in the caller context (whether the future ends up in
-`tokio::select!`, `tokio::time::timeout`, or `FuturesUnordered`) plus the library documentation
-of each method.
+Use `tokio::join!` when every branch must return a result, including an error. Inspect the
+results after the join. [`try_join!`](https://docs.rs/tokio/1.54.1/tokio/macro.try_join.html)
+returns on the first `Err` and drops unfinished branch futures. Check cancellation safety
+before using that behavior. If a branch owns a `JoinHandle`, dropping it detaches the spawned
+task; an owner still needs an explicit abort/join policy to stop that task.
 
-By default, annotate each `async fn` that can be polled, directly or transitively, inside
-`select!`, `timeout`, or `FuturesUnordered` with a doc comment of this form, because no
-signature, lint, or test tool records cancel safety:
+A future is **cancel safe** in a retry loop if dropping a pending attempt and starting a
+new one preserves progress. Check what each completed operation consumed before the next
+suspension. Even two cancel-safe calls can lose the first result when the future keeps it
+in a local variable.
+
+Document where partial progress lives. This receiver treats a zero byte as the end of a
+request. On channel close it returns any final, unterminated request.
 
 ```rust
-use tokio::net::TcpStream;
+use tokio::sync::mpsc::Receiver;
 
-struct Request;
-struct Connection;
+struct Connection {
+    bytes: Receiver<u8>,
+    partial: Vec<u8>,
+}
 
 impl Connection {
-    /// cancel-safe: only `.await`s on `read` and `mpsc::recv`, both individually cancel-safe.
-    async fn read_request(&mut self) -> Result<Request> { todo!() }
-
-    /// NOT cancel-safe: `db.insert().await` followed by `send_ack().await` —
-    /// cancellation between them leaves the DB written but the client unacked.
-    async fn process(&self, stream: TcpStream) -> Result<()> { todo!() }
+    /// cancel-safe: each received byte stays in the connection across retries.
+    async fn read_request(&mut self) -> Option<Vec<u8>> {
+        loop {
+            match self.bytes.recv().await {
+                Some(0) => return Some(std::mem::take(&mut self.partial)),
+                Some(byte) => self.partial.push(byte),
+                None if self.partial.is_empty() => return None,
+                None => return Some(std::mem::take(&mut self.partial)),
+            }
+        }
+    }
 }
 ```
 
-Prefix the comment with `cancel-safe:` or `NOT cancel-safe:` and give a reason. "cancel-safe
-because idempotent" is not a reason. Idempotence is a property of the operation; cancel safety
-is a property of the scheduling. Both must hold independently.
+Test the boundary: send one data byte, poll the request until it waits for the next byte,
+then drop the future. Send the delimiter. The next call must return the original byte.
+For a database write followed by an acknowledgement, document the committed write that
+can survive cancellation before the acknowledgement.
 
 ## Library method cancel-safety table
 
-The tokio rows come from the `select!` documentation of tokio 1.53.1.
+For Tokio, consult [select! cancellation safety](https://docs.rs/tokio/1.54.1/tokio/macro.select.html#cancellation-safety)
+and the [AsyncReadExt methods](https://docs.rs/tokio/1.54.1/tokio/io/trait.AsyncReadExt.html).
 
 | Method | Cancel safe? | Why |
 |---|---|---|
 | `AsyncReadExt::read`, `read_buf` | Yes | On cancellation, no bytes are consumed. |
-| `AsyncReadExt::read_exact`, `read_to_end`, `read_to_string` | **No** | Bytes read before cancellation are lost to the caller. |
+| `AsyncReadExt::read_exact` | **No** | The slice can contain a partial read with no count. For resumable fixed-size input, loop on `read` and store the offset in the caller. |
+| `AsyncReadExt::read_to_end` | Partial progress in the caller’s buffer | Tokio 1.54.1 appends bytes to the supplied `Vec<u8>` as it reads. Keep the same reader and vector to resume. A new call counts only the bytes it appends. |
+| `AsyncReadExt::read_to_string` | **No** | In Tokio 1.54.1 the future owns the bytes until it finishes. Dropping it can lose both the original string contents and the new bytes. For resumable UTF-8 input, keep a byte buffer and decode after EOF. |
 | `AsyncWriteExt::write`, `write_buf` | Yes | A single write. |
 | `AsyncWriteExt::write_all` | **No** | Same partial-write hazard. |
 | `mpsc::Receiver::recv`, `broadcast::Receiver::recv`, `watch::Receiver::changed` | Yes | Documented cancel safe. |
@@ -65,32 +80,93 @@ The tokio rows come from the `select!` documentation of tokio 1.53.1.
 | `tokio::time::sleep` | Yes | Cancellation drops the timer. |
 | `Mutex::lock`, `RwLock::read`, `RwLock::write`, `Semaphore::acquire` | **No (queue position)** | They queue for fairness. Cancellation removes the waiter, so a retry loses its place. No lock or permit leaks. |
 | `Notify::notified` | **No (queue position)** | Same queue rule. To avoid a missed `notify_one`, create the future before you check the condition, pin it, call `Notified::enable()`, check, then await. |
-| `sqlx::Transaction::commit` | **No** | A drop before success queues a rollback; nothing reports the failure. |
+| `sqlx::Transaction::commit` | **No** | After sending COMMIT, a lost reply leaves the result unknown. Reconcile by request ID before retry. |
 | `sqlx` query futures (`fetch_one` and similar) | **No** for the server statement | Dropping the future does not cancel the statement on the server. In sqlx 0.9.0 the drop of a `PoolConnection` spawns a release task that pings the connection. On Postgres the ping waits until the abandoned statement finishes, and only then does the connection, with its pool slot, return to the pool. Abandoned long queries can exhaust the pool. On a connection you own, the next query waits instead. MySQL and SQLite were not checked. |
-| `reqwest::RequestBuilder::send` | **No** (outcome unknown) | After the request starts, the server may have acted. reqwest documents no cancel-safety guarantee. The `rust-networking` skill, when it is installed, owns cancellation at the network boundary. |
+| `reqwest::RequestBuilder::send` | **No** (outcome unknown) | After the request starts, the server may have acted. reqwest documents no cancel-safety guarantee. Retry it only with an idempotency key the server stores; the `rust-networking` skill, when it is installed, owns cancellation at the network boundary (`RequestBuilder::timeout` per attempt). |
 
-## Spawn-and-join firewall for critical sections
+## Task ownership and durable effects
 
-When a sequence of `.await`s must complete atomically with respect to cancellation, lift it
-into a spawned task and join the handle:
+Dropping a `JoinHandle` detaches the task. Runtime shutdown, task abort, an inner
+timeout or a failed acknowledgement can still interrupt it after a write.
+Give a supervisor outside the request a `JoinSet`. Stop intake and drain
+`join_next()` before runtime shutdown. Check every join and application result.
+After a shutdown deadline, reconcile unfinished requests from durable state.
 
-```rust
-async fn process(stream: TcpStream, db: Arc<Db>) -> Result<()> {
-    let data = read_message(&stream).await?;
-    // From here on, cancellation of `process()` must NOT abort the work.
-    let handle = tokio::spawn(async move {
-        db.insert(&data).await?;
-        send_ack(&stream).await?;
-        Ok::<_, Error>(())
-    });
-    handle.await?  // outer cancellation cancels the join, not the spawned work.
+Store a unique request ID, the request contents and the result in the same
+transaction as the effect. On retry return the recorded result for identical
+input. Reject reuse with different input. If delivery must survive a crash,
+commit an outbox record too. Retry delivery and deduplicate at the receiver.
+
+This in-memory ledger uses one row per credit. Drop the first future after the
+credit and before the acknowledgement. Check the total after retry. This
+exercises the retry rule only. Test the real transaction under concurrent
+duplicates and restart the process after commit to check durability.
+
+```rust,run
+use std::collections::HashMap;
+use std::future::{Future, pending, ready};
+use std::task::{Context, Poll, Waker};
+
+async fn credit(
+    ledger: &mut HashMap<u64, u32>, id: u64, amount: u32, ack: impl Future<Output = ()>,
+) -> Result<u32, &'static str> {
+    let recorded = *ledger.entry(id).or_insert(amount);
+    if recorded != amount {
+        return Err("conflicting request");
+    }
+    ack.await;
+    Ok(recorded)
+}
+
+fn main() {
+    let mut ledger = HashMap::new();
+    let mut cx = Context::from_waker(Waker::noop());
+    let mut first = Box::pin(credit(&mut ledger, 7, 20, pending()));
+    assert!(first.as_mut().poll(&mut cx).is_pending());
+    drop(first);
+    assert_eq!(ledger.get(&7), Some(&20));
+    let retry = credit(&mut ledger, 7, 20, ready(()));
+    assert_eq!(Box::pin(retry).as_mut().poll(&mut cx), Poll::Ready(Ok(20)));
+    let conflict = credit(&mut ledger, 7, 30, ready(()));
+    assert_eq!(Box::pin(conflict).as_mut().poll(&mut cx), Poll::Ready(Err("conflicting request")));
+    assert_eq!(ledger.values().sum::<u32>(), 20);
 }
 ```
 
-This trades cooperative cancellation for atomicity. The spawned task runs to completion even if
-the caller is dropped. Use it only when the alternative (data loss or inconsistent state) is
-worse. Put a `tokio::time::timeout` inside the spawned task if unbounded run time is itself a
-hazard.
+Check all three results when a worker returns `Result`. A timely panic passes
+`timeout(...).await.is_ok()`. It fails the join and skips explicit cleanup.
+Run `cargo test --locked shutdown_result` with Tokio features `rt`, `macros`,
+`sync` and `time`. Keep the handle on timeout so the supervisor can stop and
+join the worker.
+
+```rust
+#[cfg(test)]
+mod tests {
+    use tokio::{sync::oneshot, time::{timeout, Duration}};
+
+    #[tokio::test]
+    async fn shutdown_result() {
+        for fail in [false, true] {
+            let (stop, wait) = oneshot::channel();
+            let (release, mut released) = oneshot::channel();
+            let mut task = tokio::spawn(async move {
+                wait.await.map_err(|_| "lost shutdown signal")?;
+                assert!(!fail, "panic before cleanup");
+                release.send(()).map_err(|_| "release failed")
+            });
+            stop.send(()).unwrap();
+            let joined = timeout(Duration::from_secs(1), &mut task).await.expect("deadline");
+            if fail {
+                assert!(joined.unwrap_err().is_panic());
+                assert_eq!(released.try_recv(), Err(oneshot::error::TryRecvError::Closed));
+            } else {
+                joined.expect("join").expect("worker");
+                assert_eq!(released.try_recv(), Ok(()));
+            }
+        }
+    }
+}
+```
 
 ## Disabled select! branches
 
@@ -114,10 +190,9 @@ before Tokio decides which futures to poll.
 
 ## CancellationToken idioms
 
-`tokio_util::sync::CancellationToken` has two idioms beyond `.cancelled().await` and the child
-tokens that `SKILL.md` shows.
+`tokio_util::sync::CancellationToken` has three idioms beyond `.cancelled().await`.
 
-**DropGuard: cancellation on an RAII boundary.**
+**CancellationToken drop guard: request cancellation on an RAII boundary.**
 
 ```rust
 use tokio_util::sync::CancellationToken;
@@ -131,7 +206,9 @@ let _guard = token.clone().drop_guard();
 
 Use it for a bounded async operation where cancellation must fire on any early exit. It replaces
 hand-written cleanup at each `?`. `drop_guard_ref()` (tokio-util 0.7.16+) borrows the token
-instead of consuming it.
+instead of consuming it. This guard signals cancellation; it does not join tasks or
+complete their cleanup. For synchronous state rollback with `core::mem::DropGuard`,
+read [the future-drop probe](drop-guard-rollback.md).
 
 **`run_until_cancelled`: race a future against cancellation and keep its value.**
 
@@ -145,14 +222,51 @@ match token.run_until_cancelled(do_work()).await {
 }
 ```
 
-`SKILL.md`, section "CancellationToken tree", gives its semantics on an already-cancelled token.
+`run_until_cancelled(fut)` returns `None` and never polls `fut` when the token is already
+cancelled (tokio-util 0.7.16+). After that it polls `fut` first on each wake. The losing `fut`
+is still dropped, so it must be cancel safe.
+
+**The token tree: a master token, one child per task, and a tracker.**
+
+```rust
+use tokio_util::sync::CancellationToken;
+use tokio_util::task::TaskTracker;
+
+async fn run_job(_job: u32, _cancel: CancellationToken) {}
+
+async fn run_all(jobs: Vec<u32>) {
+    let master = CancellationToken::new();
+    let tracker = TaskTracker::new();
+    for job in jobs {
+        tracker.spawn(run_job(job, master.child_token()));
+    }
+    // On shutdown: a child's cancel() stops only that child; master.cancel() stops all.
+    master.cancel();
+    tracker.close();
+    tracker.wait().await;
+}
+```
+
+A child's `cancel()` stops only that child; `master.cancel()` stops all of them. `TaskTracker`
+does not abort a task on drop, so the token is the only stop signal.
 
 ## Task sets and supervision
 
 tokio has no scoped-task API. Build structured shutdown from a `CancellationToken` plus a
-`JoinSet` or a `TaskTracker`. `SKILL.md`, section "Task ownership and concurrency", gives the
-`JoinSet`, `TaskTracker`, and `FuturesUnordered` rules. This accept loop is the extended
-`TaskTracker` example:
+`JoinSet` or a `TaskTracker`:
+
+- `JoinSet` owns a set of spawned tasks. `join_next().await` yields the next completed result.
+  Dropping the `JoinSet` aborts the tasks but does not wait for them. It keeps each result until
+  you call `join_next`, so an undrained `JoinSet` in an accept loop grows without limit.
+- `TaskTracker` counts tasks and keeps no results. Call `close()`, then `wait().await`, on
+  shutdown. Dropping it does not abort the tasks, so pair it with a `CancellationToken`.
+- `FuturesUnordered` polls a set of futures in place, without spawning, and drops a future that
+  you remove from it.
+- `buffer_unordered(K)` bounds concurrency to K. Its in-flight futures make progress only while
+  the stream is polled. A slow `.await` in the consuming loop body stalls them and can fire
+  their timeouts. Keep the loop body short, or spawn the work.
+
+This accept loop is the extended `TaskTracker` example:
 
 ```rust
 use std::time::Duration;
@@ -200,33 +314,30 @@ to its end unless it checks a token:
 
 ```rust
 use std::time::Duration;
+use tokio::{task::JoinError, time::error::Elapsed};
 use tokio_util::sync::CancellationToken;
 
-fn expensive_cpu_computation(cancel: &CancellationToken) {
-    while !cancel.is_cancelled() {
-        if do_one_bounded_work_unit() {
-            break;
+async fn run_cpu(
+    budget: Duration,
+    mut do_one_unit: impl FnMut() -> bool + Send + 'static,
+) -> Result<Result<(), JoinError>, Elapsed> {
+    let stop = CancellationToken::new();
+    let worker_stop = stop.clone();
+    let _cancel_on_exit = stop.drop_guard();
+    let worker = tokio::task::spawn_blocking(move || {
+        while !worker_stop.is_cancelled() {
+            if do_one_unit() { break; }
         }
-    }
-}
-
-fn do_one_bounded_work_unit() -> bool { todo!() }
-
-let cancel = CancellationToken::new();
-let worker_cancel = cancel.clone();
-let result = tokio::time::timeout(
-    Duration::from_secs(1),
-    tokio::task::spawn_blocking(move || expensive_cpu_computation(&worker_cancel)),
-).await;
-if result.is_err() {
-    cancel.cancel();
+    });
+    tokio::time::timeout(budget, worker).await
 }
 ```
 
-Apply this when a caller wraps CPU work in `timeout` or must stop it at shutdown. Choose a work-unit size that meets the written cancellation-latency budget. Do not describe
-the operation as time-bounded unless the blocking function checks the token. The same token
-check is the only way to stop the closure at shutdown; the `SKILL.md` triage table gives the
-symptom.
+The owner keeps the guard across the wait. If the timer expires or the owner future drops
+during shutdown, the guard signals the worker. A plain token clone dropped by the owner
+does not send this signal. The worker exits at its next check. Bound the duration of one
+work unit to meet the shutdown budget. To observe the worker's exit after the deadline,
+keep its handle in a supervisor and wait for it there.
 
 ## block_in_place starves join! branches
 
@@ -286,7 +397,8 @@ rely on it.
 
 Read against sqlx 0.7.4, 0.8.6, and 0.9.0. The `Drop` body is the same in all three. The
 `rust-database` skill, when it is installed, owns the minimum sqlx version, commit, rollback, and
-unknown-commit-outcome handling.
+unknown-commit-outcome handling. Require sqlx 0.9.0 or later when a timeout or `select!` can
+cancel `begin()`.
 
 ```rust
 let tx = conn.begin().await?;
@@ -317,17 +429,19 @@ and close it yourself. Do not expect `Drop` to run any hook.
 
 ### tokio::fs::File
 
-Read against tokio 1.53.1. `File` has no `Drop` impl at all. It holds `Arc<std::fs::File>`, so
+Read against tokio 1.54.1. `File` has no `Drop` impl at all. It holds `Arc<std::fs::File>`, so
 the fd closes when the last handle to that `Arc` drops. A write started by `poll_write` runs on
 the blocking pool and holds a clone until it ends, so the close waits for it. With no operation
 in flight, the close syscall runs inline, on the thread that drops the file.
 
 The data is not lost, but the write error is. A failed background write lands in
-`last_write_err`, and the next `write`, `flush`, or `seek` call reads that field. A drop makes
-that call never happen.
+`last_write_err`. Only the next `write`, `write_vectored`, `flush`, or `shutdown` reports it.
+`seek`, `sync_all`, `sync_data`, and `set_len` wait for the background write, keep the error
+stored, and return only their own result. A drop makes the reporting call never happen.
 
-Call `file.flush().await?` before you drop a file you wrote to. Add `file.sync_all().await?` when
-the bytes must reach the disk.
+Call `file.flush().await?` before you drop a file you wrote to. Add `file.sync_all().await?` after
+the flush when the bytes must reach the disk. A `sync_all` without the flush can return `Ok` after
+a failed write.
 
 ### General audit
 
@@ -341,3 +455,21 @@ For every `Drop` on an async resource type:
    under runtime shutdown.
 4. Document the choice in a comment on the variable binding, for example
    `// drop here: deferred rollback acceptable in error path`.
+
+## Completion checklist
+
+Check these before you call async work done, and when you review async code or approve a merge.
+
+- [ ] By default, every future in a `select!`, `timeout`, or `FuturesUnordered` arm is
+      annotated `cancel-safe:` or `NOT cancel-safe:` with a reason.
+- [ ] Every long-lived `select!` loop has a `cancelled()` arm, and uses `biased;` when shutdown
+      must win.
+- [ ] A disabled `select!` branch has no synchronous side effect in its async expression.
+- [ ] Every spawned task has an owner that cancels or aborts it and then joins it.
+- [ ] No blocking syscall or CPU-heavy loop runs on a runtime worker thread.
+- [ ] `spawn_blocking` holds only bounded work; indefinite work uses `std::thread::spawn`.
+- [ ] Every `broadcast` receive loop handles `RecvError::Lagged`.
+- [ ] Every received file descriptor is an `OwnedFd`, and every received socket is nonblocking.
+- [ ] No `for .. { tokio::spawn(..) }` loop lacks a `JoinSet`, a `TaskTracker`, or a concurrency
+      bound.
+- [ ] No async wrapper exists around a no-op-waker poll helper.

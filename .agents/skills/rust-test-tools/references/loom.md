@@ -1,13 +1,30 @@
 # loom setup and a worked example
 
-Deep reference for the loom section of `SKILL.md`, for loom 0.7.
+Deep reference for the loom section of `SKILL.md`, for loom 0.7.3 (Rust 1.73 or later).
 
 Contents:
 
+- Limits
 - Dependency and lint setup
 - Statics and `UnsafeCell` under `cfg(loom)`
 - Worked example: a publish flag
 - Commands and search bounds
+
+## Limits
+
+- loom checks only the operations on its own types. Gate the atomics and a shared `UnsafeCell`
+  to `loom::sync::atomic` and `loom::cell::UnsafeCell` under `cfg(loom)`, and spawn threads with
+  `loom::thread::spawn`. A data race on a `std` type is invisible to loom, so the run can pass.
+- loom treats `SeqCst` loads and stores as `AcqRel`. Code that needs `SeqCst` accesses can
+  fail under loom and still be correct. loom models `fence(SeqCst)` correctly.
+- loom does not explore load-buffering executions. A green loom run can hide such a bug.
+- `loom::sync::Notify` permits only one waiting thread at a time. Concurrent calls to
+  `wait()` on the same value panic. Do not use it to model a multi-waiter notification.
+- The cost grows exponentially with the number of atomic operations and the preemption bound.
+  Test one primitive per test, with two or three threads.
+- loom's scheduler is not fair. Under `cfg(loom)`, every spin or retry loop must call
+  `loom::thread::yield_now()` (or `loom::hint::spin_loop()`). Otherwise the model fails with
+  "Model exceeded maximum number of branches" (`LOOM_MAX_BRANCHES`, default 1000).
 
 ## Dependency and lint setup
 
@@ -20,6 +37,9 @@ loom = "0.7"
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(loom)'] }
 ```
+
+Use loom 0.7.3 or later when the code calls atomic `try_update` or `update`.
+Version 0.7.3 adds these methods and keeps `fetch_update` as an alias for `try_update`.
 
 - A `[target.'cfg(loom)'.dev-dependencies]` entry works only when every loom test is a unit
   test inside the same crate. With a loom test under `tests/`, the library build fails with
@@ -96,7 +116,7 @@ fn reader_sees_published_value() {
 ```
 
 If you change the `Release` store to `Relaxed`, loom fails this test with `left: 0, right: 42`
-(loom 0.7.2, Rust 1.98.1).
+(loom 0.7.3, Rust 1.100.0).
 
 ## Commands and search bounds
 
@@ -109,3 +129,18 @@ LOOM_MAX_PREEMPTIONS=3 RUSTFLAGS="--cfg loom" cargo test --locked --release --te
 
 `RUSTFLAGS` replaces the rustflags in `.cargo/config.toml`, so add any flag that the build
 needs to the same variable.
+
+Enable loom's `checkpoint` dependency feature before you set `LOOM_CHECKPOINT_FILE`.
+The environment variable alone does not enable checkpoint support.
+
+`RUSTFLAGS` reaches every dependency, not only your crate. tokio gates its own code on a bare
+`cfg(loom)`, so under `--cfg loom` tokio itself stops compiling (``error[E0432]: unresolved import
+`crate::sync::AtomicWaker` ``, tokio 1.54.1, Rust 1.99.1), and so does every crate that depends
+on it. Pick one fix:
+
+- Keep the loom-tested primitive in a crate with no tokio in its dependency graph, and run the
+  lane with `-p <that-crate>`. Check with `cargo tree -p <that-crate> -i tokio`, which must fail.
+- Use a cfg name only your crate reads, as crossbeam does with `crossbeam_loom`: gate the
+  `loom` imports on `cfg(<crate>_loom)`, declare it under `[lints.rust] unexpected_cfgs =
+  { level = "warn", check-cfg = ["cfg(<crate>_loom)"] }`, and run with
+  `RUSTFLAGS="--cfg <crate>_loom"`.

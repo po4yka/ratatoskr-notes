@@ -4,6 +4,7 @@ Reference material for `SKILL.md`. Read the section that matches the bound or ty
 
 ## Contents
 
+- [Pick the callback or trait shape](#pick-the-callback-or-trait-shape)
 - [Async closures and the AsyncFn family](#async-closures-and-the-asyncfn-family)
 - [A single Fut parameter rejects every borrowing async fn](#a-single-fut-parameter-rejects-every-borrowing-async-fn)
 - [AsyncFn carries no Send bound to the future](#asyncfn-carries-no-send-bound-to-the-future)
@@ -11,6 +12,17 @@ Reference material for `SKILL.md`. Read the section that matches the bound or ty
 - [impl Trait (RPIT) captures in edition 2024](#impl-trait-rpit-captures-in-edition-2024)
 - [Two futures over one state](#two-futures-over-one-state)
 - [Why a future or an FFI type needs Pin](#why-a-future-or-an-ffi-type-needs-pin)
+
+## Pick the callback or trait shape
+
+Pick the shape from where the future goes:
+
+| Need | Shape | Reason |
+|---|---|---|
+| Callback over `&T`; the future stays on the caller's task (Rust 1.85+) | `F: AsyncFn(&T) -> R` | no box; the borrow works |
+| Callback whose future crosses `tokio::spawn` or a `dyn` boundary | `F: for<'a> Fn(&'a T) -> Pin<Box<dyn Future<Output = R> + Send + 'a>>` | no stable bound names the `AsyncFn` future, so `F: AsyncFn(..) + Send` does not make it `Send` |
+| Trait method that callers spawn through a generic `T: Trait` | `fn m(&self) -> impl Future<Output = R> + Send`, or `#[trait_variant::make(TraitSend: Send)]` | a native `async fn` in a trait adds no `Send` bound |
+| Trait used as `dyn Trait` | `#[async_trait]`, a method that returns `Pin<Box<dyn Future<Output = R> + Send + '_>>`, or the `dynosaur` crate | `async fn` and `-> impl Future` methods are not dyn compatible (E0038); `trait_variant` does not change that |
 
 ## Async closures and the AsyncFn family
 
@@ -33,17 +45,44 @@ Rules, once the crate MSRV is 1.85 or above:
 3. The `rust-callback-bounds` skill, when it is installed, owns the non-async `for<'a>` rules:
    a dependent output such as `-> &'a K` is legal in `Fn` sugar and needs no box.
 
-An async closure always captures its input arguments, because the returned future can use them.
-An ordinary closure does not capture an unused input. An async closure is also lending when the
-future borrows a capture, or when it reads a by-value capture without a dereference. A lending
-async closure does not implement `Fn` or `FnMut`; it implements only `FnOnce`. Do not add clones
-until a type probe shows which call trait the exact closure needs.
+Separate captures of the environment from borrows of a call argument.
+An async closure lends to its future if the future has a mutable capture or
+the closure captures by value without a dereference projection. In these cases
+it lacks `Fn` and `FnMut`. A shared borrow of the environment alone permits `Fn`.
+The argument is a separate issue. Compute the length before constructing the
+future to return one type for all input lifetimes.
+
+```rust
+use std::future::Future;
+
+fn needs_fn<F: Future<Output = usize>>(_: impl Fn() -> F) {}
+fn needs_async(_: impl for<'a> AsyncFn(&'a str) -> usize) {}
+
+fn main() {
+    let label = String::from("item");
+    needs_fn(async || label.len());
+    needs_async(|s: &str| {
+        let n = s.len();
+        async move { n }
+    });
+}
+```
+
+Moving the borrow into the future breaks this ordinary closure's lifetime bound.
+
+```rust,compile_fail
+fn needs_async(_: impl for<'a> AsyncFn(&'a str) -> usize) {}
+
+fn main() {
+    needs_async(|s: &str| async move { s.len() });
+}
+```
 
 ## A single Fut parameter rejects every borrowing async fn
 
 `fn f<Fut: Future>(cb: impl Fn(&T) -> Fut)` accepts no `async fn` that borrows its argument.
 `async fn handle(r: &Request)` returns a different opaque type per region, and a single `Fut`
-parameter is chosen once, outside the `for<'a>` binder. rustc 1.98.1 prints:
+parameter is chosen once, outside the `for<'a>` binder. rustc 1.99.1 prints:
 
 ```text
 error[E0308]: mismatched types
@@ -247,7 +286,7 @@ fn owns(data: String) -> impl Future<Output = usize> + use<> {
 `error[E0700]: hidden type for ... captures lifetime that does not appear in bounds`. The
 lifetime is a property of what the body holds. The capture list only declares it.
 
-The `impl_trait_overcaptures` lint (in the `rust-2024-compatibility` group) flags affected sites
+The `impl_trait_overcaptures` lint (in the `rust_2024_compatibility` group) flags affected sites
 before the migration. The `cargo-workflows` skill, when it is installed, owns the
 `cargo fix --edition` workflow; inspect every RPIT diff it makes.
 
@@ -273,7 +312,7 @@ async fn run() {
 fn main() {}
 ```
 
-When `state` is itself a `&mut State` binding, such as a parameter, rustc 1.98.1 reports E0524
+When `state` is itself a `&mut State` binding, such as a parameter, rustc 1.99.1 reports E0524
 ("two closures require unique access to `*state` at the same time") for the same shape.
 
 Correct approaches, in order of preference:
@@ -304,10 +343,9 @@ Correct approaches, in order of preference:
    `spawn_local` on a `LocalRuntime` (tokio 1.51+) or inside a `LocalSet`. `tokio::spawn` needs
    `Send` on every runtime flavor. Do not hold a `RefCell` borrow across `.await`.
 
-No route hands a `&mut State` to a future. `Context::ext` is nightly, and it is empty under
-tokio. A pointer smuggled through `Waker::data()` breaks under `FuturesUnordered`. A coroutine
-resume argument is not higher-ranked. The `rust-event-loop-state` skill, when it is installed,
-holds the diagnostics, in its section "The three escapes, and why none works".
+No route hands a `&mut State` to a future: `Context::ext` (nightly, empty under tokio), a pointer
+in `Waker::data()`, and a coroutine resume argument all fail. The `rust-event-loop-state` skill,
+when it is installed, owns the evidence for each.
 
 ## Why a future or an FFI type needs Pin
 

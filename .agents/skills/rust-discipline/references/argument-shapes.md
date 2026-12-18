@@ -17,6 +17,7 @@ Contents:
 - `impl Trait` in argument position deletes the caller's turbofish
 - A generic bound breaks fn-pointer coercion
 - Callback bounds past the plain borrow
+- Choose the callback by receiver and thread
 - Monomorphisation cost, and the firewall
 - When `&String` and `&Vec<T>` are correct
 - The receiver is an argument too
@@ -56,7 +57,7 @@ per argument type. Take `String` when you keep the value and the common caller c
 
 | Parameter | `&'static str` | `String` | `&Path` | `PathBuf` | `&PathBuf` |
 | --- | --- | --- | --- | --- | --- |
-| `&Path` | `f(Path::new(x))` | NO, E0308 | `f(x)` | `f(&x)` | `f(x)` |
+| `&Path` | `f(Path::new(x))` | `f(Path::new(&x))`; `f(&x)` is E0308 | `f(x)` | `f(&x)` | `f(x)` |
 | `&PathBuf` | NO, E0308 | NO, E0308 | NO, E0308 | `f(&x)` | `f(x)` |
 | `impl AsRef<Path>` | `f(x)` | `f(x)` | `f(x)` | `f(x)` | `f(x)` |
 | `impl Borrow<Path>` | **NO, E0277** | **NO, E0277** | `f(x)` | `f(x)`, moves | **NO, E0277** |
@@ -257,15 +258,16 @@ the type-inference failures it can cause. This rule counts two breakages: the fn
 `Fn`-bound breakage of a reference parameter, which the guide does not mention, and the inference
 breakage of any parameter, which the guide accepts. cargo-semver-checks 0.50.0 does not flag the
 change (measured on rustc 1.98.1). The `rust-crate-release` skill owns the final version-bump
-decision.
+decision; `cargo semver-checks` alone misses this break.
 
 ---
 
 ## Callback bounds past the plain borrow
 
-`SKILL.md` gives the two base rules: `for<'a>` when the callback must not keep the reference, and
-`for<'a> Fn(&'a T) -> &'a K` with `K: ?Sized` when it returns a borrow of its argument. This
-section holds the rest. Measured on rustc 1.98.1.
+`SKILL.md` gives the two base rules: `F: Fn(&T) -> R`, which elision already makes higher-ranked,
+when the callback must not keep the reference, never a callback argument tied to a lifetime
+parameter of the function or struct; and `F: Fn(&T) -> &K` with `K: ?Sized` when it returns a
+borrow of its argument. This section holds the rest. Measured on rustc 1.98.1.
 
 **Pick the bound from three separate axes.** `move` decides the capture mode. The body decides
 the trait: a read-only body gives `Fn` even under `move`, and a body that moves a non-`Copy`
@@ -291,7 +293,75 @@ type that borrows:
 Both give `error[E0597]: ... does not live long enough` with `note: due to a current limitation of
 the type system, this implies a 'static lifetime`. Test the consumer with an element type that
 borrows, because a `'static` element hides the failure. The `rust-callback-bounds` skill, when it
-is installed, has the worked example.
+is installed, has the worked example of the `for<'a> K::Out<'a>: Bound` failure.
+
+---
+
+## Choose the callback by receiver and thread
+
+Each closure expression has its own anonymous type, so a `Vec<F>` cannot hold closures from two
+expressions, and `impl Fn` in a field fails with `E0562`. A direct call through
+`Box<dyn FnMut(..)>` needs a unique borrow. Use `FnMut` for exclusive access.
+For a local bus with `publish(&self)`, use `Fn`. Its captures can include `Cell`.
+
+```rust
+pub struct Bus {
+    // `dyn Fn` keeps `publish(&self)`. `dyn FnMut` forces `publish(&mut self)`.
+    subs: Vec<Box<dyn Fn(u32)>>,
+}
+impl Bus {
+    pub fn subscribe(&mut self, f: impl Fn(u32) + 'static) { self.subs.push(Box::new(f)); }
+    pub fn publish(&self, ev: u32) { for s in &self.subs { s(ev); } }
+}
+```
+
+The field has an implicit `+ 'static` bound. Move owned data into the closure.
+Use `Weak` for a back edge only when the caller keeps a strong owner and the bus
+handles expired registrations.
+
+An `Arc` cannot make a local callback thread-safe. Even a thread-safe closure
+loses its auto traits when the trait object omits them:
+
+```rust,compile_fail,E0277
+use std::sync::Arc;
+struct Bus(Box<dyn Fn()>);
+fn main() {
+    let bus = Arc::new(Bus(Box::new(|| {})));
+    std::thread::spawn(move || (bus.0)());
+}
+```
+
+For a shared bus, preserve both traits at registration and in storage.
+Use an atomic counter for this independent total. Use a lock for a compound update.
+
+```rust,run
+use std::sync::{Arc, atomic::{AtomicU32, Ordering}};
+
+#[derive(Default)]
+struct Bus(Vec<Box<dyn Fn(u32) + Send + Sync>>);
+
+impl Bus {
+    fn subscribe(&mut self, f: impl Fn(u32) + Send + Sync + 'static) {
+        self.0.push(Box::new(f));
+    }
+    fn publish(&self, value: u32) {
+        for callback in &self.0 { callback(value); }
+    }
+}
+
+fn main() {
+    let total = Arc::new(AtomicU32::new(0));
+    let counter = Arc::clone(&total);
+    let mut bus = Bus::default();
+    bus.subscribe(move |n| { counter.fetch_add(n, Ordering::Relaxed); });
+    let bus = Arc::new(bus);
+    let worker = Arc::clone(&bus);
+    let handle = std::thread::spawn(move || worker.publish(2));
+    bus.publish(3);
+    handle.join().expect("worker returned");
+    assert_eq!(total.load(Ordering::Relaxed), 5);
+}
+```
 
 ---
 
@@ -362,8 +432,9 @@ error[E0599]: no method named `capacity` found for reference `&str` in the curre
 error[E0599]: no method named `capacity` found for reference `&[u32]` in the current scope
 ```
 
-Take the owned reference when the body calls `capacity`, `reserve`, `shrink_to_fit`,
-`into_boxed_slice`, `push`, or `truncate` with a following shrink. Clippy already encodes this:
+Take `&Vec<T>` or `&String` when the body only reads allocation state with `capacity`. Take
+`&mut Vec<T>` or `&mut String` when the body calls `reserve`, `push`, `truncate`, or
+`shrink_to_fit`. `into_boxed_slice` takes `self`, so it needs the owned `Vec<T>`. Clippy already encodes this:
 `clippy::ptr_arg` is body-aware and stays silent on `fn(v: &Vec<u32>) -> usize { v.capacity() }`
 and on `fn(v: &mut Vec<u32>) { v.push(1); }`, while it fires on
 `fn(v: &mut Vec<u32>) { v.sort(); }` with `writing '&mut Vec' instead of '&mut [_]' involves a new
@@ -439,8 +510,8 @@ fn main() {
 }
 ```
 
-The receiver-shape table for builders, and the E0382 that a consuming setter gives inside a loop,
-are in [type-and-trait-traps.md](type-and-trait-traps.md).
+A consuming setter works in a loop when the caller reassigns its result.
+Discarding the result moves the builder and causes E0382 at the next use. See the receiver table in [ownership-and-concurrency-traps.md](ownership-and-concurrency-traps.md).
 
 ---
 

@@ -12,7 +12,12 @@ Contents:
 - The four escape hatches
 - Drop order
 - The design rule: one guard field, never the aggregate
+- Keep blocking and fallible cleanup explicit
 - Leaking is safe, so a guard is never a soundness argument
+
+This file owns the `Drop` design rule, the escape hatches, and drop order. The
+`rust-compiler-errors` skill, when it is installed, owns the error-to-fix entry for each code in
+the cost table, whose `Fix` column covers each code without it.
 
 ---
 
@@ -35,9 +40,8 @@ exactly as much as a full one.
 
 `Copy` fields are exempt from E0509. `eat_u32(value.n)` with `n: u32` compiles on a `Drop` type.
 
-The `rust-compiler-errors` skill, when it is installed, has the E0507, E0502, and E0597 examples
-and their fixes. Do not reach for `#[may_dangle]` to relax dropck: it is unstable (E0658) on
-stable Rust. Change the declaration order instead.
+Do not reach for `#[may_dangle]` to relax dropck: it is unstable (E0658) on stable Rust. Change
+the declaration order instead.
 
 ---
 
@@ -101,8 +105,32 @@ fn main() {
 | --- | --- | --- |
 | a type with a user `Drop` | body first, then fields in **declaration** order | `drop Outer body`, `f1`, `f2`, `f3` |
 | locals in a scope | **reverse** declaration order | `l3`, `l2`, `l1` |
-| tuple, array, `Vec<T>` | front to back | `t1`, `t2`, `t3` |
+| tuple, array | front to back | `t1`, `t2`, `t3` |
+| `Vec<T>` | unspecified by the API | front to back on the measured toolchain only |
 | a partially moved struct | the moved field drops where it moved to; the rest drop at end of scope | `eaten inside fn`, `drop px`, `after eat`, `drop py` |
+
+The [Vec contract](https://doc.rust-lang.org/1.100.0/std/vec/struct.Vec.html#guarantees)
+does not guarantee element drop order. When order matters, consume the elements explicitly:
+
+```rust,run
+use std::cell::RefCell;
+use std::rc::Rc;
+
+struct Record(u8, Rc<RefCell<Vec<u8>>>);
+impl Drop for Record {
+    fn drop(&mut self) { self.1.borrow_mut().push(self.0); }
+}
+
+fn main() {
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let values: Vec<_> = (0..3).map(|id| Record(id, Rc::clone(&log))).collect();
+    for value in values { drop(value); }
+    assert_eq!(*log.borrow(), [0, 1, 2]);
+}
+```
+
+This probe checks explicit front-to-back cleanup on normal completion. If an element's
+cleanup panics, it does not prove the cleanup order of the remaining elements.
 
 The field you declare **last** stays alive longest inside a struct. This is the opposite of C++,
 where members are destroyed in reverse declaration order. When one field must outlive another
@@ -180,7 +208,94 @@ fn finish(sink: Sink) -> Vec<u8> {
 ```
 
 The reflexive repair is `data: Option<Box<dyn Data>>` plus an `unwrap` in every method, which
-moves a compile-time guarantee into a run-time panic.
+moves a compile-time guarantee into a run-time panic. The guard above holds an `Option` only
+because `disarm` must empty it; a guard whose cleanup only reads its field holds the field plain.
+
+A consuming method on a `Drop` type is E0509 too: `fn into_data(self) -> Vec<u8> { self.data }`
+fails like `finish` above. Take the field with an escape hatch instead:
+`fn into_data(mut self) -> Vec<u8> { std::mem::take(&mut self.data) }`. `drop` then runs on the
+emptied value.
+
+---
+
+## Keep blocking and fallible cleanup explicit
+
+`Drop::drop` returns `()`, so a cleanup error has no return path. A panic in `drop` during
+unwinding aborts the process. Put fallible or blocking cleanup (a flush, a final write, a
+network goodbye, a `join`) in a consuming `close(self) -> Result<T, E>` method.
+
+Inspect the complete fallback path, including field destructors. An arbitrary `W: Write`
+can block or panic in `flush()`, even when its returned `Result` is ignored. Its own destructor
+can also block or panic. `BufWriter` tries to write its buffer during drop and ignores errors;
+that is not a nonblocking or panic-free contract. Document that limitation when using it.
+For an async owner, complete blocking cleanup off the executor thread before dropping it.
+
+This wrapper flushes only through explicit `close`. It adds no drop-time flush or retry.
+The probe checks success, an I/O error, and a panic, plus ordinary drop and outer unwinding.
+Its test writer has a nonblocking, nonpanicking destructor; a generic writer needs a separate audit.
+
+```rust,run
+use std::cell::Cell;
+use std::io::{self, Write};
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::rc::Rc;
+
+pub struct Log<W: Write> { out: W }
+impl<W: Write> Log<W> {
+    /// Flushes and returns the writer.
+    ///
+    /// # Errors
+    /// Returns the writer's flush error.
+    ///
+    /// # Panics
+    /// Propagates a panic from the writer's flush implementation.
+    pub fn close(mut self) -> io::Result<W> {
+        self.out.flush()?;
+        Ok(self.out)
+    }
+}
+
+struct Probe {
+    counts: Rc<(Cell<usize>, Cell<usize>)>,
+    outcome: u8,
+}
+impl Write for Probe {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> { Ok(bytes.len()) }
+    fn flush(&mut self) -> io::Result<()> {
+        self.counts.0.set(self.counts.0.get() + 1);
+        match self.outcome {
+            0 => Ok(()),
+            1 => Err(io::Error::other("flush failed")),
+            _ => panic!("flush panicked"),
+        }
+    }
+}
+impl Drop for Probe {
+    fn drop(&mut self) { self.counts.1.set(self.counts.1.get() + 1); }
+}
+
+fn main() {
+    for outcome in 0..5 {
+        let counts = Rc::new((Cell::new(0), Cell::new(0)));
+        let log = Log { out: Probe { counts: Rc::clone(&counts), outcome } };
+        match outcome {
+            0 => drop(log.close().ok().expect("flush succeeds")),
+            1 => assert!(log.close().is_err()),
+            2 => assert!(catch_unwind(AssertUnwindSafe(|| { let _ = log.close(); })).is_err()),
+            3 => drop(log),
+            _ => assert!(catch_unwind(AssertUnwindSafe(|| {
+                let _log = log;
+                panic!("outer failure");
+            })).is_err()),
+        }
+        assert_eq!(counts.0.get(), usize::from(outcome < 3));
+        assert_eq!(counts.1.get(), 1);
+    }
+}
+```
+
+Run the probe with unwinding enabled. It checks wrapper behavior, not the behavior of every
+`Write` implementation. Under `panic = "abort"`, a panic skips these cleanup assertions.
 
 ---
 
@@ -195,10 +310,12 @@ scope that holds a guard still runs the guard's `drop`.
 
 The consequence for review: **never write a safety comment whose argument is "the guard runs".**
 A caller can leak the guard and every invariant the guard restores stays broken. If the invariant
-is a memory-safety invariant, the design is unsound whatever the guard does. See the
-`rust-unsafe` skill for the rule and the API shapes that survive a forgotten guard, and the
-`rust-pin-projection` skill for the one guarantee the language does give: a pinned value is
-dropped before its memory is reused.
+is a memory-safety invariant, the design is unsound whatever the guard does. The
+`rust-unsafe` skill owns the API shapes that survive a forgotten guard: make the leak harmless, as
+`thread::scope` does. The `rust-pin-projection` skill owns the one guarantee the language gives:
+a value behind `Pin` is dropped before its memory is reused.
 
 Use a guard for the things leaking cannot corrupt: closing a descriptor, releasing a lock,
-decrementing a metric, flushing a buffer. `scopeguard::defer!` covers the fallible variant.
+decrementing a metric, flushing a buffer. On Rust 1.100+, `core::mem::DropGuard`
+runs a cleanup closure. The `rust-panic-safety` skill, when installed, owns rollback
+and `DropGuard::dismiss`; use a local `Drop` type on an older MSRV.
