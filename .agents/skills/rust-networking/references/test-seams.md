@@ -14,7 +14,20 @@ test.
 | Pool reuse, drain after a policy change | Expose pool-connect counts |
 | Overload rejection | Hold a concurrency permit |
 | Shutdown deadline | Keep one handler open; assert that the serve future returns within the shutdown deadline |
-| Header-read timeout | Send a partial request header; assert that the server closes the connection after the header timeout |
+| Header-read timeout | Delay the first poll past the accept deadline. Expect zero handler calls. Check closure for silence and a partial header. Check that a timely header permits a slow handler |
+
+## Test deterministic seams
+
+`#[tokio::test(start_paused = true)]` needs tokio's `test-util` feature. Do not
+combine `start_paused` with real sockets: auto-advance fires the deadline while
+the socket waits.
+
+Do not assert only the final error string. Assert the attempt count, elapsed
+virtual time, bytes consumed, connection count, and error class.
+
+Run the smallest affected tests first. Then run the workspace network tests
+once, with test-runner retries off (for cargo-nextest, pass `--retries 0`). A
+runner retry can hide a flaky network contract.
 
 ## Sources
 

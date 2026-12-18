@@ -1,6 +1,6 @@
 ---
 name: rust-borrow-semantics
-description: Use when a Rust borrow or drop point depends on expression form rather than types, such as temporary lifetime extension, the drop scope of a temporary or lock guard, two-phase borrows and method autoref, place versus value expressions, or a manual desugaring that stops compiling. Includes edition 2024 temporary scope changes flagged by if_let_rescope or tail_expr_drop_order, and E0716 in an expression-form question. Not for general borrow-checker triage (use rust-compiler-errors).
+description: Use when a Rust lock guard or temporary lives longer or shorter than the code suggests, such as a hang on a second lock() while a match scrutinee still holds the guard, or a borrow that depends on expression form (temporary lifetime extension, the drop scope of a temporary, two-phase borrows and autoref, place versus value). Includes edition 2024 if_let_rescope and tail_expr_drop_order changes, and E0716 there. Not for general borrow-checker triage (use rust-compiler-errors).
 license: BSD-3-Clause
 ---
 
@@ -12,7 +12,7 @@ types stay the same.
 
 ## Start with four facts
 
-Record these facts before you propose a fix:
+Record:
 
 1. Is each operand a place expression or a value expression?
 2. Which expression creates each temporary?
@@ -20,8 +20,7 @@ Record these facts before you propose a fix:
 4. Which edition and which minimum supported Rust version (MSRV) apply? Temporary scope and
    lifetime extension rules changed in several releases from 1.79 to 1.98.
 
-Then write the expected reservation, activation, and drop points. Prove them with a probe (see
-[Verification](#verification)).
+Probe reservation, activation, and drop points (see [Verification](#verification)).
 
 ## Triage
 
@@ -48,9 +47,18 @@ decides whether an operation moves from existing storage or creates a temporary.
 | Local, static, dereference, index, field | Yes | No |
 | Literal, arithmetic result, function call, constructor | No | Yes |
 | Parentheses | Keep the inner classification | Keep the inner classification |
-| Block tail | Depends on the tail expression | Depends on the tail expression |
+| Block `{ v }` | No | Yes, even when `v` is a place |
 
-Do not classify from the type. A `String` can be a local place or the value that a call returns.
+A block evaluates its last operand in value context. Parentheses preserve a place:
+
+```rust,compile_fail,E0382
+fn main() {
+    let v = String::new();
+    let _ = &(v); // borrows v
+    let _ = &{v}; // moves v
+    drop(v);
+}
+```
 
 ## Temporary scopes
 
@@ -225,8 +233,9 @@ Both lints are allow-by-default members of `rust_2024_compatibility`. Interpret 
 - Do not use an edition migration as a lock-lifetime refactor. Run behavior tests for code whose
   temporaries own locks, transactions, file descriptors, or other guards.
 
-The feature-set and target rule, the migration workflow, the staged per-crate order, and the full
-edition 2024 change list live in the `cargo-workflows` skill, when it is installed.
+The feature-set and target rule, the migration workflow, the staged per-crate order, and the edition
+2024 change list live in the `cargo-workflows` skill; without it, run `cargo fix --edition` once
+per supported feature set and once per shipping `--target`.
 
 ## Verification
 
@@ -245,18 +254,11 @@ Use the smallest proof that decides the question:
 5. Run the real workspace tests after the probe. The probe proves the language rule, not the
    application invariant.
 
-Do not use Miri to answer whether code type-checks. Use Miri after compilation when unsafe
-aliasing or provenance is also in scope.
+Do not use Miri to answer whether code type-checks; use it after compilation for unsafe
+aliasing or provenance.
 
 ## Related skills
 
-Each applies when it is installed.
-
-| Skill | Boundary |
-| --- | --- |
-| `rust-compiler-errors` | General E0499, E0502, E0597, and E0716 triage |
-| `rust-pattern-semantics` | Binding modes, match guards, `if let` guards, partial moves, and scrutinee behavior |
-| `rust-callback-bounds` | Closure inference and higher-ranked callable bounds |
-| `rust-variance` | Lifetime subtyping and coercion through type constructors |
-| `cargo-workflows` | Edition migration workflow and MSRV verification |
-| `rust-unsafe` | Aliasing, invalid values, and provenance after safe borrow checking ends |
+When installed: `rust-callback-bounds` owns closure inference and higher-ranked callable bounds,
+`rust-variance` owns lifetime subtyping through type constructors, and `rust-unsafe` owns
+aliasing and provenance after borrow checking (`cargo +nightly miri test --locked`).

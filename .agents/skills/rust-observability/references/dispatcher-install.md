@@ -1,7 +1,8 @@
 # Dispatcher Install and the `log` Bridge
 
-This reference expands the dispatcher rules in `SKILL.md`. The six rules, the
-gates, and the "It emits nothing" triage table stay in `SKILL.md`.
+This reference expands the dispatcher rules in `SKILL.md`, and says what a host,
+a bootstrap `cdylib`, and an embedded sink each see. The six rules, the gates,
+and the "It emits nothing" triage table stay in `SKILL.md`.
 
 Contents:
 
@@ -9,19 +10,22 @@ Contents:
 - The sink registry
 - Keep callsite interest valid
 - Bridge `log` once
+- Keep the `WorkerGuard`
 - Test the install
-- An Android bootstrap sink
+- Host, bootstrap, and embedded sink (and an Android bootstrap sink)
 
 ## Why one install
 
-An application can load two FFI crates from the same workspace. If each one
-installs a subscriber, the second install returns an error that an init
-function usually discards. That boundary then stays silent for the life of the
-process.
+Crates linked to the same copy of `tracing-core` share a global dispatcher.
+A second install fails. Put the dispatcher and sink registry in the binary
+or bootstrap library and let each boundary in that image register a sink.
 
-Put the dispatcher and the sink registry in one shared observability crate.
-Install the dispatcher once. Let every boundary add its sink to the registry
-owned by that installed subscriber.
+Separately built `cdylib` plugins can each link their own copy of the same
+crate. A successful install in the host leaves those plugin callsites without
+a subscriber. Install one local subscriber in each such plugin. Pass it a
+versioned C ABI callback that delivers redacted records to the host. Keep the
+callback valid until the plugin stops emitting. Use ABI-safe fields and an
+explicit record lifetime. Keep Rust trait objects inside their linked image.
 
 ## The sink registry
 
@@ -55,7 +59,7 @@ filter mutation. Rebuild after a change to `max_level_hint` too.
 
 ## Bridge `log` once
 
-The `log` crate allows one logger per process. Each of these installs one:
+Each linked copy of the `log` crate allows one global logger. Each of these installs one:
 
 - `android_logger::init_once`. When another logger is already set, it fails
   silently.
@@ -64,6 +68,7 @@ The `log` crate allows one logger per process. Each of these installs one:
 - `SubscriberInitExt::try_init()` and `init()`, and the `fmt` builder's
   `tracing_subscriber::fmt()...try_init()` and `init()`, while the default
   `tracing-log` feature of `tracing-subscriber` is on.
+  On a second install, `try_init()` returns `Err`. Propagate the error.
   `SubscriberInitExt::init()` panics with "failed to set global default
   subscriber". The `fmt` builder's `init()` panics with "Unable to install
   global subscriber".
@@ -88,10 +93,27 @@ under `panic = "abort"`, the panic aborts the process (Rust 1.81 and later).
 Under a `catch_unwind` guard, the load fails with `JNI_ERR`, and the panic
 message goes to stderr, which an Android app discards.
 
+## Keep the `WorkerGuard`
+
+Bind a `tracing_appender::non_blocking` `WorkerGuard` in `main` for the life of the process:
+when it drops, the writer thread stops and later events are lost.
+
 ## Test the install
 
-Cover this with one process-level test. Put it alone in its own integration-test
-file: the global install succeeds once per process, and `cargo test` runs all
+Run this duplicate-install probe in its own process with unwinding enabled.
+
+```rust
+use tracing_subscriber::util::SubscriberInitExt;
+
+fn main() {
+    tracing_subscriber::registry().try_init().unwrap();
+    assert!(tracing_subscriber::registry().try_init().is_err());
+    assert!(std::panic::catch_unwind(|| tracing_subscriber::registry().init()).is_err());
+}
+```
+
+Cover the bootstrap with one process-level test. Put it alone in its own integration-test
+file: the test binary shares one global dispatcher, and `cargo test` runs all
 tests of one file in one process. cargo-nextest, when installed, runs each test
 in its own process.
 
@@ -109,12 +131,46 @@ in its own process.
 6. Emit one event with a message, a `%` value, and an undeclared field. Assert
    that the sink record holds only the declared fields and no message.
 
-## An Android bootstrap sink
+For plugins, load two separately built libraries into the same host. Emit a
+distinct record from each through the ABI. Assert that the host receives each
+record once with its source ID and allowed fields.
 
-The bootstrap `cdylib` is the application-owned outermost library that a mobile
-app or plugin host loads. It owns the install and may depend on
-`tracing-subscriber`. In a shipped build, its platform sink receives the
-redacted record, like any embedded sink.
+## Host, bootstrap, and embedded sink
+
+The six rules and the gates in `SKILL.md` apply to all three; each sees a
+different part of an event.
+
+- **Host** (a CLI, a service, or a test binary): it owns rule 1's single
+  install and may call `init()`. Rules 5 and 6 apply as written. Rules 2 to 4
+  apply to each emission that leaves the process (an exporter, a log store, a
+  crash reporter). A `tracing-subscriber` formatting layer renders the full
+  event, including an error's `Display` message. Write to stderr so stdout
+  stays machine-readable. In a CLI, keep the layer off unless an environment
+  filter is set. The layer renders untrusted text: use `tracing-subscriber`
+  0.3.20 or later, which escapes ANSI sequences in logged values
+  (RUSTSEC-2025-0055). Check `cargo deny --version` for cargo-deny 0.20.0+
+  before this syntax. A parse error gives no result. Run
+  `cargo deny --config deny.toml --locked check advisories`, or
+  `cargo audit --deny warnings` without cargo-deny.
+
+  ```bash
+  RUST_LOG=my_pipeline=debug my-cli render input.toml
+  ```
+
+- **Bootstrap `cdylib`** (the application-owned outermost library that a mobile
+  app or plugin host loads): it owns the install and may depend on
+  `tracing-subscriber`. In a shipped build, its platform sink receives the
+  redacted record, like any embedded sink. The Android case follows.
+
+- **Embedded sink** (a callback registered across FFI): receives a redacted
+  record: severity, target, callsite name, and the fields that survive the
+  visitor. **Never the message.** An error arrives as its kind, a frozen
+  enumeration case, and nothing else.
+
+Keep the subscriber layer in the binary or library that owns each dispatcher.
+Keep engine crates and inner FFI crates independent of that layer.
+
+### An Android bootstrap sink
 
 An Android app process sends stderr to `/dev/null` and does not inherit a shell
 environment, so stderr and `RUST_LOG` do not apply. `tracing-logcat` is a `fmt`

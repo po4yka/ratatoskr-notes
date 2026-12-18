@@ -1,10 +1,13 @@
 # Stack defaults and setup
 
-Checked in 2026-09 against reqwest 0.13.5, hyper 1.11.1, hyper-util 0.1.20, axum 0.8.9,
-tower-http 0.7.1, tonic 0.14.6, rustls 0.23.45, and rustls-platform-verifier 0.7.0. The two
-claims marked "probe" were run on rustc 1.98.1 with axum 0.8.9, hyper-util 0.1.20, and tokio
-1.53.1. The reqwest, axum, and hyper-util blocks were type-checked against the same versions. The
-rustls block was type-checked separately against rustls 0.23.45 on rustc 1.98.1, because its
+API claims were checked in 2026-09 against reqwest 0.13.5, tonic 0.14.6, rustls 0.23.45, and
+rustls-platform-verifier 0.7.0, and re-checked in 2026-11 against hyper 1.12.0, hyper-util 0.1.21,
+axum 0.8.9, and tokio 1.54.1. The two claims marked "probe" were re-run on rustc 1.99.1 with that
+2026-11 set. The tower-http rows use the tower-http 0.7.1 source. The
+examples do not use its 0.7 deadline layers. For current type checks, read
+the resolved versions of reqwest, axum, hyper, hyper-util and tokio in the
+compile harness `Cargo.lock`. A type check cannot reproduce a timing result.
+The rustls block was type-checked separately against rustls 0.23.45 on rustc 1.99.1, because its
 default aws-lc-rs provider does not build in every cross-target check.
 
 Contents:
@@ -46,15 +49,27 @@ fn build_client() -> reqwest::Result<reqwest::Client> {
         .build()
 }
 
+#[derive(Debug)]
+enum FetchError {
+    DeadlinePassed,
+    Http(reqwest::Error),
+}
+
 async fn fetch(
     client: &reqwest::Client,
     url: &str,
     deadline: Instant,
-) -> reqwest::Result<reqwest::Response> {
+) -> Result<reqwest::Response, FetchError> {
     let remaining = deadline.saturating_duration_since(Instant::now());
-    client.get(url).timeout(remaining).send().await
+    if remaining.is_zero() {
+        return Err(FetchError::DeadlinePassed);
+    }
+    client.get(url).timeout(remaining).send().await.map_err(FetchError::Http)
 }
 ```
+
+Return a deadline error when no time is left, instead of starting an attempt with a zero
+timeout that reports a transport timeout for a deadline the caller already spent.
 
 `Response::bytes()`, `text()`, and `json()` collect the whole body with no size limit. For an
 untrusted or unbounded peer, read with `Response::chunk()`, count the bytes, and stop at the limit.
@@ -93,15 +108,20 @@ that uses rustls, at its first TLS use.
 Check the enabled features:
 
 ```bash
-cargo tree --locked -e features -i rustls --prefix none | grep -oE '^rustls feature "(ring|aws_lc_rs|custom-provider)"' | sort -u
+if cargo tree --locked -i rustls --depth 0 > /dev/null 2> rustls.err; then
+  cargo tree --locked -e features -i rustls --prefix none | grep -oE '^rustls feature "(ring|aws_lc_rs|custom-provider)"' | sort -u
+elif ! grep -q 'did not match any packages' rustls.err; then cat rustls.err; exit 1; fi
 ```
 
-`-o` drops the ` (*)` suffix that `cargo tree` adds to repeated lines, so each feature prints once.
+The first command checks that rustls is in the graph. Without it, `cargo tree -i rustls` exits
+101 with "did not match any packages", the pipe hides the exit status, and the empty output reads
+like the zero-provider case. Any other failure, such as an ambiguous name when two rustls
+versions resolve, stops the check. `-o` drops the ` (*)` suffix that `cargo tree` adds to repeated lines, so each feature prints once.
 If zero lines, two provider lines, or `custom-provider` appear, install one provider at the top of
 `main`, before any TLS client or server exists. With more than one rustls version in the graph,
 name it: `-i rustls@0.23.45`.
 
-```rust
+```rust,ignore
 fn main() {
     rustls::crypto::aws_lc_rs::default_provider()
         .install_default()
@@ -128,8 +148,10 @@ rustls-platform-verifier to be initialized":
 -keep, includedescriptorclasses class org.rustls.platformverifier.** { *; }
 ```
 
-Use the `rust-jni` and `rust-android-build` skills, when they are installed, for the JNI entry point
-and the Gradle packaging.
+The `rust-jni` skill, when it is installed, owns the JNI entry point: guard each export with
+`native_method!` or `with_env`, because a panic that reaches an unguarded export aborts. The
+`rust-android-build` skill owns the packaging: build each ABI through a Gradle task that writes
+`<generated-dir>/jniLibs/<abi>/libnative.so`.
 
 ## axum and hyper servers
 
@@ -179,59 +201,140 @@ After the deadline, the connection tasks that axum spawned still exist. They sto
 shuts down, so return from `main` promptly.
 
 When slow-header protection must live in the process, not in a front proxy, run the accept loop
-with hyper-util. This loop sets the header timer and drains to one deadline.
+with hyper-util. The hyper header timer is not enough on its own: the `auto` builder first reads
+bytes to choose HTTP/1 or HTTP/2, and that phase has no timer. A client that sends nothing, or
+sends `PRI` and stops, holds the connection forever (hyper-util 0.1.21; `http1_only()` does not
+change it). This loop bounds the whole phase from accept to the first request with one
+deadline, keeps the hyper timer for the headers of later requests, and drains to one deadline.
 
 ```rust
 use std::future::Future;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use axum::Router;
-use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
+use hyper::rt::Executor;
+use hyper::service::{Service as _, service_fn};
+use hyper_util::rt::{TokioIo, TokioTimer};
 use hyper_util::server::conn::auto::Builder;
 use hyper_util::server::graceful::GracefulShutdown;
 use hyper_util::service::TowerToHyperService;
 use tokio::net::TcpListener;
+use tokio_util::sync::CancellationToken;
+use tokio_util::task::TaskTracker;
+
+#[derive(Clone, Default)]
+struct ServerTasks {
+    tracker: TaskTracker,
+    stop: CancellationToken,
+}
+
+impl<F> Executor<F> for ServerTasks
+where
+    F: Future + Send + 'static,
+    F::Output: Send + 'static,
+{
+    fn execute(&self, future: F) {
+        self.tracker.spawn(self.stop.clone().run_until_cancelled_owned(future));
+    }
+}
+
+async fn drive(
+    conn: impl Future,
+    started: Arc<AtomicBool>,
+    deadline: tokio::time::Instant,
+) {
+    if tokio::time::Instant::now() >= deadline {
+        return; // No poll yet, so no request could have started.
+    }
+    let mut conn = std::pin::pin!(conn);
+    tokio::select! {
+        biased;
+        () = tokio::time::sleep_until(deadline) => {}
+        _ = conn.as_mut() => return,
+    }
+    if started.load(Ordering::Acquire) {
+        let _ = conn.await; // The header budget does not limit the handler.
+    }
+}
 
 async fn serve(
     listener: TcpListener,
     app: Router,
     shutdown: impl Future<Output = ()>,
     grace: Duration,
+    header_timeout: Duration,
 ) {
-    let mut builder = Builder::new(TokioExecutor::new());
+    let tasks = ServerTasks::default();
+    let mut builder = Builder::new(tasks.clone());
     builder
         .http1()
         .timer(TokioTimer::new())
-        .header_read_timeout(Duration::from_secs(10));
+        .header_read_timeout(header_timeout);
     builder.http2().timer(TokioTimer::new());
 
     let graceful = GracefulShutdown::new();
     let mut shutdown = std::pin::pin!(shutdown);
     loop {
         tokio::select! {
+            biased;
+            () = &mut shutdown => break,
             accepted = listener.accept() => {
                 let Ok((stream, _peer)) = accepted else {
                     // EMFILE and similar errors repeat at once; do not spin.
                     tokio::time::sleep(Duration::from_millis(100)).await;
                     continue;
                 };
-                let service = TowerToHyperService::new(app.clone());
+                let deadline = tokio::time::Instant::now() + header_timeout;
+                let started = Arc::new(AtomicBool::new(false));
+                let seen = Arc::clone(&started);
+                let tower = TowerToHyperService::new(app.clone());
+                let service = service_fn(move |request| {
+                    // A connection poll can cross the deadline before dispatch.
+                    let expired = !seen.load(Ordering::Acquire)
+                        && tokio::time::Instant::now() >= deadline;
+                    let tower = tower.clone();
+                    if !expired {
+                        seen.store(true, Ordering::Release);
+                    }
+                    async move {
+                        if expired {
+                            return Err(std::io::Error::from(std::io::ErrorKind::TimedOut));
+                        }
+                        Ok(tower.call(request).await.unwrap_or_else(|never| match never {}))
+                    }
+                });
                 let conn = builder
                     .serve_connection_with_upgrades(TokioIo::new(stream), service)
                     .into_owned();
                 let conn = graceful.watch(conn);
-                tokio::spawn(async move {
-                    let _ = conn.await;
-                });
+                tasks.execute(drive(conn, started, deadline));
             }
-            () = &mut shutdown => break,
         }
     }
     drop(listener);
-    let _ = tokio::time::timeout(grace, graceful.shutdown()).await;
+    tasks.tracker.close();
+    let drain = async {
+        graceful.shutdown().await;
+        tasks.tracker.wait().await;
+    };
+    if tokio::time::timeout(grace, drain).await.is_err() {
+        tasks.stop.cancel();
+        tasks.tracker.wait().await;
+    }
 }
 ```
 
+Use the same executor for connection tasks and Hyper's HTTP/2 stream tasks.
+At the deadline it drops unfinished futures and waits for their destructors.
+Track any tasks the application spawns for handlers or upgrades separately.
+Keep blocking work off the async runtime. Test with a pending handler on a
+runtime that stays alive: its drop signal must arrive before `serve` returns.
+
+Measured on the earlier loop with a 1 s header deadline (hyper-util 0.1.21, Rust 1.99.1): a client that sends zero bytes,
+`PRI`, or `GET / HT` is closed after 1.00 s, and a request whose handler takes 1.5 s still gets
+its response. The loop without the flag left the first two open. The new loop also checks the deadline before the first poll and at dispatch.
 This loop has no connection limit. Add a semaphore permit per accepted connection when the contract
 sets one.
 

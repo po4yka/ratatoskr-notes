@@ -1,19 +1,43 @@
 # Runtime Setup and Foreign Threads
 
-Reference material for `SKILL.md`. Read it when you write the shared-runtime initializer, set a
-thread stack size, or make a thread that tokio does not own start or wait for async work.
+Reference material for `SKILL.md`. Read it when you choose a mechanism for blocking work, write
+the shared-runtime initializer, pick a runtime flavor, set a thread stack size, or make a thread
+that tokio does not own start or wait for async work.
 
 ## Contents
 
+- [Blocking work](#blocking-work)
 - [Shared runtime](#shared-runtime)
+- [Runtime flavors](#runtime-flavors)
 - [Thread stacks](#thread-stacks)
 - [Enter the runtime from a foreign thread](#enter-the-runtime-from-a-foreign-thread)
 - [Rules for both shapes](#rules-for-both-shapes)
 - [Adopt a received socket](#adopt-a-received-socket)
+- [Tokio advisories](#tokio-advisories)
+
+## Blocking work
+
+| Work shape | Mechanism | Reason |
+|---|---|---|
+| Bounded CPU work, target < 100 ms | `spawn_blocking` | it returns the pool thread quickly |
+| Occasional blocking syscall, short file I/O | `spawn_blocking` | same |
+| Many CPU-bound jobs at once | a `Semaphore` around `spawn_blocking`, or `rayon` | the blocking pool admits up to 512 threads by default |
+| Data-parallel compute (decode, geometry, raster) | `rayon` inside one `spawn_blocking`, or `rayon::spawn` plus a `oneshot` for the result | a `rayon` call blocks its caller until the parallel work ends |
+| Indefinite blocking loop, watcher, persistent synchronous connection | `std::thread::spawn` | it would occupy a pool thread for ever |
+| Anything on a `current_thread` runtime | `spawn_blocking` | `block_in_place` panics there |
+| Blocking I/O in a synchronous engine with no runtime | keep it synchronous | a runtime adds cost and no benefit there |
+
+Load data before a `rayon` region; do not do blocking I/O inside a `rayon` task.
+
+A synchronous protocol client that runs on its own `std::thread`, outside the runtime, is a valid
+design. Write a comment at the spawn site that states the intent, so that a later reader does
+not "fix" it into async.
 
 ## Shared runtime
 
-Build one runtime explicitly and share it. Each build creates a new thread pool.
+Build one runtime explicitly and share it. Each build creates a new thread pool, so do not build
+a runtime per session, per request, or per FFI call. Set `worker_threads` explicitly on mobile
+and embedded targets; the default is one thread per core.
 
 ```rust
 use std::sync::OnceLock;
@@ -38,6 +62,17 @@ fn runtime() -> std::io::Result<&'static Runtime> {
 ```
 
 Name the threads. A named thread makes a stack dump readable.
+
+## Runtime flavors
+
+| Flavor | Use it for | Constraint |
+|---|---|---|
+| `multi_thread` | production I/O concurrency | `tokio::spawn` needs `Send + 'static` |
+| `current_thread` | tests, and synchronous wrapper APIs that call `block_on` | `block_in_place` panics; `tokio::spawn` still needs `Send` |
+| `LocalRuntime` (tokio 1.51+) | `!Send` tasks through `spawn_local`, with no `LocalSet` | cannot move between threads; build with `Builder::new_current_thread().enable_all().build_local(LocalOptions::default())` |
+
+Find a large future with `clippy::large_futures` (pedantic), and `Box::pin` it. A stack overflow
+in a library that a host process loads can show as a plain SIGSEGV in the host crash report.
 
 ## Thread stacks
 
@@ -82,12 +117,21 @@ Use this only when the caller is a dedicated service thread that has nothing els
 2. Wrap the `block_on` body in `catch_unwind`. In Shape A, it records a panic into shared state
    before the thread ends. In Shape B, it turns an abort into an error for the host, because
    since Rust 1.81 a panic that reaches an `extern "C"` boundary aborts the process. Both need
-   `panic = "unwind"`. The `rust-panic-safety` skill, when it is installed, owns that policy.
-3. Take ownership of a received file descriptor with a duplicate, because the host can close the
-   original at any time. An `OwnedFd` closes on every error path with no cleanup code.
-4. Set a received socket to nonblocking before `from_std` or `AsyncFd::new`. On Unix, `from_std`
-   panics in debug builds on a blocking socket. `AsyncFd::new` does not check, and a blocking fd
-   then blocks a worker thread inside a read in every build.
+   `panic = "unwind"`. The `rust-panic-safety` skill, when it is installed, owns that policy;
+   confirm the shipped build with
+   `cargo rustc --locked -p <boundary-crate> --lib --release --target <shipping-triple> -- --print cfg`.
+3. Take ownership of a received file descriptor with a duplicate, while the host guarantees that the original stays open.
+   The host can close its descriptor after the duplicate call returns. An `OwnedFd` closes on every error path with no cleanup code.
+4. A duplicate shares the open file description with the host. Setting `O_NONBLOCK` affects
+   every duplicate. Agree that all users accept nonblocking I/O and keep that mode for the
+   entire registration. Otherwise obtain a separate socket. Set it to nonblocking before `from_std` or `AsyncFd::register`. On Unix,
+   `from_std` panics in debug builds on a blocking socket. `AsyncFd::register` does not check,
+   and a blocking fd then blocks a worker thread inside a read in every build. Since tokio
+   1.53.3 (backported to 1.51.6, per the tokio 1.54.1 CHANGELOG), use the unsafe `register` API instead of the deprecated `new`. Prove that the owned
+   descriptor stays valid and open, refers to the same underlying file description, and that
+   every `as_raw_fd()` call returns that same descriptor for the entire `AsyncFd` lifetime.
+   Do not close or replace it through another owner or through `get_mut`. Call `register`
+   inside a Tokio runtime with I/O enabled, and document these invariants at the unsafe call.
 5. Reset shared state with an RAII guard, not with cleanup code at each early return. A guard that
    sets the module back to `Idle` on drop keeps the state correct after a panic too.
 6. Store the `CancellationToken` in the state-machine variants that own live work (for example
@@ -99,7 +143,8 @@ Use this only when the caller is a dedicated service thread that has nothing els
 use std::os::fd::{BorrowedFd, OwnedFd, RawFd};
 
 /// # Safety
-/// `raw` must be an open socket for the duration of this call.
+/// `raw` must stay open for this call. All owners accept nonblocking I/O and
+/// keep that mode until the returned stream is dropped.
 unsafe fn adopt_socket(raw: RawFd) -> std::io::Result<tokio::net::TcpStream> {
     // SAFETY: the caller keeps `raw` open for the duration of this call.
     let owned: OwnedFd = unsafe { BorrowedFd::borrow_raw(raw) }.try_clone_to_owned()?;
@@ -109,3 +154,14 @@ unsafe fn adopt_socket(raw: RawFd) -> std::io::Result<tokio::net::TcpStream> {
     tokio::net::TcpStream::from_std(stream)
 }
 ```
+
+## Tokio advisories
+
+Plain `cargo audit` exits 0 on an `unsound` advisory, and the cargo-deny default
+`unsound = "workspace"` misses a transitive tokio. Show the resolved version with
+`cargo tree --locked -i tokio`. Do not keep a hand-written minimum-version table: one floor
+misses backport lines. For example, the unsound advisory RUSTSEC-2025-0023 (the broadcast channel
+calls `clone` on a `Send + !Sync` value from several threads) is patched in `>=1.38.2,<1.39`,
+`>=1.42.1,<1.43`, `>=1.43.1,<1.44`, and `>=1.44.2`. A floor of 1.42.1 accepts the affected
+1.43.0, 1.44.0, and 1.44.1. Set `unsound = "all"` under `[advisories]` in `deny.toml`; the
+`rust-security` skill, when it is installed, owns that policy.

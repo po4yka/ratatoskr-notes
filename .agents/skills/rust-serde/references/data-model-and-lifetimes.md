@@ -1,7 +1,15 @@
 # Serde Data Model and Lifetime Bounds
 
 Use this reference when a type derives successfully but a generic parser, a map key, or a large
-number fails. Behavior was measured with serde 1.0.229 and serde_json 1.0.151 on Rust 1.98.1.
+number fails. Behavior was measured with serde 1.0.229 and serde_json 1.0.154 on Rust 1.99.1.
+
+Contents:
+
+- Choose the deserialization bound from input ownership
+- A derive does not prove format compatibility
+- Define the large-integer policy
+- Feature unification changes output between test and binary
+- Authoritative references
 
 ## Choose the deserialization bound from input ownership
 
@@ -84,6 +92,17 @@ Choose and document one policy:
 | Integer is a decimal string | Validate the canonical string and its sign or width |
 | Arbitrary-precision JSON number | Enable the feature deliberately and test every consumer |
 | Binary integer | Select a format and schema with an explicit 128-bit representation |
+
+## Feature unification changes output between test and binary
+
+With resolver 2 and 3, normal target dependencies on the same package share features.
+The build script can use a different set. A dev-dependency
+turns a feature on only in builds that compile tests, examples, or benches. Measured: a
+dev-dependency with `preserve_order` made `cargo test` print `{"b":1,"a":2}`, and the binary
+printed `{"a":2,"b":1}`. Compare a build script, binary, test and example
+that serialize the same map. Inspect `cargo tree --locked -e features -i serde_json`
+for the source of the feature. The `cargo-workflows` skill, when it is installed, has the resolver
+rules.
 
 ## Authoritative references
 

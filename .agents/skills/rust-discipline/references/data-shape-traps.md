@@ -152,21 +152,23 @@ let heap_array: Box<[u8; 1024 * 1024]> = vec![0u8; 1024 * 1024]
     .expect("the length is exactly 1 MiB");
 ```
 
-Rule: build any array larger than 16 KiB for heap residence with `vec![x; n].into_boxed_slice()`,
-or collect an exact-length iterator into `Box<[T]>`. Use `Box::new_uninit_slice` only when you
-write every element yourself. Never write `Box::new([T; N])` for a large `N`, and never return
-`[T; N]` by value for a large `N`. Hot-path code also falls under the allocation rules of the
-`rust-hot-path` skill.
+Rule: build any array that a stack-size lint flags for heap residence with
+`vec![x; n].into_boxed_slice()`, or collect an exact-length iterator into `Box<[T]>`. Use
+`Box::new_uninit_slice` only when you write every element yourself. Never write `Box::new([T; N])` for a large `N`, and never return
+`[T; N]` by value for a large `N`.
 
-Enable `clippy::large_stack_arrays` (pedantic) as the mechanical check. Its default
-`array-size-threshold` is 16384 bytes, the same limit. Measured on clippy 1.98.1, it flags
+Two lints are the mechanical check, and the `rust-lints` skill owns both thresholds in
+`clippy.toml`. `clippy::large_stack_arrays` (pedantic) flags one array over
+`array-size-threshold`, default 16384 bytes: measured on clippy 1.98.1, it flags
 `Box::new([0u8; 20000])` with `allocating a local array larger than 16384 bytes`.
+`clippy::large_stack_frames` flags a whole frame over `stack-size-threshold`, which the
+`rust-lints` template lowers to 4096 bytes. That limit is stricter because a frame sums every
+local: measured on clippy 1.99.1, an 8000-byte local array gives `this function may allocate
+8026 bytes on the stack`, and `large_stack_arrays` stays silent.
 
-`Vec::into_boxed_slice` is not free. It calls `shrink_to_fit` whenever capacity exceeds length,
-which issues a `realloc` that may move the buffer. Measured with a `Vec<u32>` at length 3:
-capacity 3 and capacity 4 keep the data pointer; capacity 8 and capacity 1000 move it. State the
-cost as "may cost a full copy when capacity is meaningfully above length", not as "always
-copies". The reverse direction has no such cost: `<[T]>::into_vec` never reallocates. When the
+`Vec::into_boxed_slice` is not free when capacity exceeds length. The `rust-hot-path` skill, when
+it is installed, owns the measured table; the call runs `shrink_to_fit`, a `realloc` that can
+move the buffer. When the
 length is exact, build the boxed slice straight from the iterator, which allocates once:
 
 ```rust

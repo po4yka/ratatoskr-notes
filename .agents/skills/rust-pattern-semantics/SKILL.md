@@ -1,6 +1,6 @@
 ---
 name: rust-pattern-semantics
-description: Use when a Rust pattern, match guard, or if let guard decides what moves, borrows, or drops, or when an edition 2024 pattern or let chain fails to compile. Triggers on "match guard", "if let guard", "partial move", "binding mode", "match ergonomics", "ref pattern", "scrutinee lifetime", "let chains", "implicitly-borrowing pattern", "guard runs twice", E0510, E0594, or E0596 in a guard.
+description: Use when a Rust pattern, match guard, or if let guard decides what moves, borrows, or drops, or when an edition 2024 pattern or let chain fails to compile. Triggers on partial move, binding mode, match ergonomics, ref pattern, let chains, implicitly-borrowing pattern, guard runs twice, E0510, E0594, or E0596 in a guard.
 license: BSD-3-Clause
 ---
 
@@ -25,18 +25,21 @@ compile and change what the code moves, borrows, or matches.
 
 ## Version gates
 
-| Feature | Needs | Error when the gate is not met |
-| --- | --- | --- |
-| Let chains in `if` and `while` (`if let A = a && cond`) | Edition 2024 and rustc 1.88+ | Edition 2021: `let chains are only allowed in Rust 2024 or later` (no error code). Edition 2024 on rustc 1.85-1.87: E0658 `` `let` expressions in this position are unstable `` (measured on rustc 1.87.0) |
-| `if let` guards, and a `let` chain inside a guard (`if let P = e && cond`) | rustc 1.95+, every edition | E0658 `` `if let` guards are experimental `` (measured on rustc 1.94.0) |
-| `std::assert_matches!` | rustc 1.96+ | E0658 `` use of unstable library feature `assert_matches` `` on rustc 1.95, and for the `use` form on older toolchains. E0433 or `cannot find macro` for the path form on rustc 1.94 and older (measured on rustc 1.87.0-1.95.0) |
-| Match ergonomics reservations | Edition 2024 | Uncoded errors, see [Edition 2024 match ergonomics](#edition-2024-match-ergonomics) |
+| Feature | Needs |
+| --- | --- |
+| Let chains in `if` and `while` (`if let A = a && cond`) | Edition 2024 and rustc 1.88+ |
+| `if let` guards, and a `let` chain inside a guard (`if let P = e && cond`) | rustc 1.95+, every edition |
+| `std::assert_matches!` | rustc 1.96+ |
+| Match ergonomics reservations | Edition 2024 |
+
+Read `references/edition-2024-patterns.md` when an error from one of these gates appears: it has
+the exact message for each toolchain.
 
 Do not add a `#![feature]` gate for an E0658 from this table. Raise `rust-version`, or use the
-fallback: a nested `if let`, or `assert!(matches!(..))`. The `rust-compiler-errors` skill, when it
-is installed, lists the other compile-error repair hazards.
+fallback: a nested `if let`, or `assert!(matches!(..))`. The `rust-compiler-errors` skill lists
+other repair hazards.
 
-A `let` chain inside a match guard compiles on edition 2021 (measured on rustc 1.98.1). A chain in
+A `let` chain inside a match guard compiles on edition 2021 (measured on rustc 1.99.1). A chain in
 an `if` or `while` condition does not.
 
 ## Verify
@@ -57,10 +60,10 @@ an `if` or `while` condition does not.
 | Symptom | Likely cause | First action |
 | --- | --- | --- |
 | Value is partly usable after destructuring | The pattern made a partial move | List moved and initialized fields |
-| Partial move fails only after adding `Drop` | The destructor needs the whole value | Add a consuming method or `Option::take` |
-| Guard side effect occurs twice | Overlapping or-pattern alternatives both matched | Remove the side effect or split the arms |
+| Partial move fails only after adding `Drop` (E0509) | The destructor needs the whole value | Move `Drop` to a one-field guard, or `mem::take` the field. See [Partial moves](#partial-moves) |
+| Guard side effect occurs twice | Overlapping or-pattern alternatives both matched | Move the effect into the body or use disjoint patterns |
 | E0510, or E0594/E0596 with "immutable for the pattern guard" | The guard mutates or mutably borrows the scrutinee or a pattern binding | Move the mutation into the arm body. A signature change does not help |
-| Lock or borrow stays held inside the arm | The lock is in the `match` scrutinee or an `if let` guard | Copy or clone the value out before the `match`, or bind the guard in a braced block that returns an owned value |
+| Lock or borrow stays held inside the arm | The lock is in the `match` scrutinee or an `if let` guard | Copy the value out first. See [Guard temporaries](#guard-temporaries) |
 | Binding became `&T` after a refactor | Match ergonomics changed the default binding mode | Probe the binding type in the target edition |
 | `... within an implicitly-borrowing pattern` | Edition 2024 reservation | Apply the fix from the edition 2024 table |
 | `let chains are only allowed in Rust 2024 or later` | Let chain in an edition 2021 `if` or `while` | Nest the `if let` and repeat the `else` branch at each level, or migrate to edition 2024 with MSRV 1.88+ (the `cargo-workflows` skill) |
@@ -123,8 +126,11 @@ fn main() {
 }
 ```
 
-Use `Option::take`, `mem::replace`, or an explicit consuming method when a resource owner must
-release one field before its destructor.
+A consuming method fails the same way: `fn into_name(self) -> String { self.name }` is E0509 on
+this type. Take the field out instead: `fn into_name(mut self) -> String { mem::take(&mut
+self.name) }`, or `Option::take` or `mem::replace` from `&mut self`. The `rust-discipline` skill,
+when it is installed, owns the guard design that avoids E0509: put `impl Drop` on a one-field
+guard type, not on the aggregate.
 
 ## Match guards
 
@@ -134,30 +140,16 @@ while the guard runs. A by-value binding moves or copies only after the guard su
 ### A guard on an or-pattern can run more than once
 
 The guard applies to the complete or-pattern. It runs once for each alternative that matches
-until one succeeds. Do not put metrics, mutation, I/O, or one-shot work in it.
-
-```rust,run
-fn main() {
-    let mut calls = 0;
-    match 1 {
-        1 | 1 if {
-            calls += 1;
-            false
-        } => unreachable!(),
-        1 => {}
-        _ => unreachable!(),
-    }
-    assert_eq!(calls, 2);
-}
-```
+until one succeeds. Do not put metrics, mutation, I/O, or one-shot work in it. Read
+`references/guard-probes.md` when you need a runnable proof of the guard count, a guard
+mutation error, or a guard lock hold.
 
 If a guard needs expensive or stateful work, match first and run ordinary control flow in the
 arm.
 
 ### Guard mutation
 
-The example above mutates `calls`, a local that the pattern does not bind. That is legal. rustc
-rejects two other mutations:
+A guard can mutate a local that the pattern does not bind. rustc rejects two other mutations:
 
 - Assigning to or mutably borrowing the scrutinee gives E0510 (`cannot assign ... in match
   guard`, `cannot mutably borrow ... in match guard`).
@@ -165,67 +157,16 @@ rejects two other mutations:
   `v.push(2)`, gives E0596. Both carry the note "variables bound in patterns are immutable until
   the end of the pattern guard". This applies to `ref mut` bindings too.
 
-```rust,compile_fail,E0510
-fn main() {
-    let mut slot = Some(1);
-    match slot {
-        Some(_) if { slot = None; false } => {}
-        _ => {}
-    }
-}
-```
-
-```rust,compile_fail,E0594
-fn main() {
-    let mut slot = Some(1);
-    match slot {
-        Some(ref mut n) if { *n += 1; false } => {}
-        _ => {}
-    }
-}
-```
-
 Move the mutation into the arm body, or compute a boolean before the match. When rustc rejects
 a guard, keep the exact pattern in the probe. A rewrite into an `if` proves a different program.
 
-### Temporaries: scrutinee, `if let` guard, boolean guard
+### Guard temporaries
 
-The three positions drop temporaries at different points. A `lock()` in the wrong position holds
-the lock through the arm body:
+An `if let` guard keeps its scrutinee temporaries until the arm body ends, or drops them before
+the next arm when the guard fails. A boolean guard (`if cond`) drops them as soon as the condition
+is evaluated. A `lock()` in an `if let` guard therefore holds the lock through the arm body.
 
-| Position | Temporaries drop |
-| --- | --- |
-| `match` scrutinee | At the end of the enclosing temporary scope (usually the statement), after every arm |
-| `if let` guard scrutinee | When the arm body ends. If the guard fails, before the next arm |
-| Boolean guard (`if cond`) | As soon as the condition is evaluated |
-
-```rust,run
-use std::sync::Mutex;
-
-fn main() {
-    let state = Mutex::new(Some(1));
-
-    match *state.lock().unwrap() {
-        Some(_) => assert!(state.try_lock().is_err()),
-        None => unreachable!(),
-    }
-
-    match 0 {
-        _ if let Some(_) = *state.lock().unwrap() => assert!(state.try_lock().is_err()),
-        _ => unreachable!(),
-    }
-
-    match 0 {
-        _ if state.lock().unwrap().is_some() => assert!(state.try_lock().is_ok()),
-        _ => unreachable!(),
-    }
-}
-```
-
-To release the lock before the arm body, copy or clone the value out before the `match`
-(`let v = state.lock().expect("state mutex poisoned").clone();`), or bind the guard inside a
-braced block that returns an owned value. Do not bind the guard itself to a local in the same
-block: it then lives to the end of the block.
+Copy the value out before the `match` to release the lock first.
 
 An arm with any guard does not count toward exhaustiveness. This includes an `if let` guard
 whose pattern cannot fail. rustc still reports E0004 for the value that the guard covers.
@@ -233,28 +174,24 @@ whose pattern cannot fail. rustc still reports E0004 for the value that the guar
 ## Scrutinee place versus value
 
 Matching a place inspects existing storage. Matching a value expression creates a temporary.
-The `match` scrutinee is not a temporary scope, so that temporary lives until the end of the
-enclosing temporary scope. That is usually the statement. For a `match` that is a block tail on
-edition 2024, it is right after the tail expression.
 
 | Scrutinee | Ownership question |
 | --- | --- |
 | `match local` | Which fields move from or borrow the local? |
 | `match &local` | Which bindings inherit a reference binding mode? |
-| `match make()` | The temporary lives through every arm. Does it hold a lock or borrow? |
+| `match make()` | Does the temporary hold a lock or borrow through the arms? |
 | `match *pointer` | Is the dereference a safe place, and what can move from it? |
-| `if let ... = make()` | Edition 2024 drops the temporary before `else`. Edition 2021 keeps it through `else` |
 
 Do not change a scrutinee between a place and a value (a named guard versus an inline `lock()`),
 and do not rewrite `match` into `if let` or the reverse, without checking destructor and borrow
-timing. The `rust-borrow-semantics` skill, when it is installed, has the full temporary-scope
-analysis.
+timing. The `rust-borrow-semantics` skill, when it is installed, owns when each scrutinee
+temporary drops, on each edition.
 
 ## Or-patterns
 
-Every alternative must bind the same names with the same types and binding modes. Prefer one arm
-per case when alternatives need different guards or side effects. Use an or-pattern when the
-alternatives have the same binding contract and the same body.
+Every alternative must bind the same names with the same types and binding modes.
+Separate arms can still run the same effect twice when their patterns overlap and the
+first guard fails. Use an or-pattern for alternatives with the same bindings and body.
 
 ## Match exhaustiveness is a behavior decision
 
@@ -264,47 +201,18 @@ it is installed, holds the exhaustiveness policy and the `wildcard_enum_match_ar
 
 ## Edition 2024 match ergonomics
 
-Edition 2024 adds two rules:
-
-- A `mut`, `ref`, or `ref mut` modifier on a binding is an error when the default binding mode
-  is `ref` or `ref mut`.
-- A reference pattern (`&` or `&mut`) can match only while the default binding mode is move.
-
-The errors have no error code. Do not invent one for a probe.
-
-| Message | Example on `value: &Option<T>` | Fix |
-| --- | --- | --- |
-| `cannot explicitly borrow within an implicitly-borrowing pattern` | `Some(ref x)` | Remove `ref`. `x` already borrows. On `&mut Option<T>`, write `&mut Some(ref x)` to keep a shared borrow (rustc's help) |
-| `cannot mutably bind by value within an implicitly-borrowing pattern` | `Some(mut n)` | For a `Copy` type, write `&Some(mut n)`. Otherwise remove `mut` and clone into a new `let mut` in the body |
-| `cannot explicitly dereference within an implicitly-borrowing pattern` | `Some(&n)` on `&Option<&u32>` | Write `&Some(&n)` |
-
-In edition 2021, `mut` on a binding resets the default binding mode to move. `Some(mut n)` on
-`&Option<u32>` compiles there and makes `n` a `u32` copy, not a `&u32`. On `&Option<String>` it
-fails with E0507.
-
-To migrate:
-
-1. List the affected patterns with
-   `cargo clippy --locked --all-targets --all-features -- -W rust_2024_incompatible_pat`. Use
-   `--all-features` only when the features are additive. Otherwise run it once per supported
-   feature set. Repeat it per shipping target as the `cargo-workflows` skill describes, when it is
-   installed.
-2. `cargo fix --edition` applies this lint, which is part of `rust-2024-compatibility`. It
-   rewrites each pattern to a fully explicit form with the same meaning in every edition.
-3. Review each rewrite. The explicit form keeps the 2021 meaning, including a silent copy. Decide
-   per site whether a borrow was intended.
+Edition 2024 rejects a `mut`, `ref`, or `ref mut` modifier on a binding while the default
+binding mode is `ref` or `ref mut`, and a `&` or `&mut` pattern unless the default binding mode
+is move. The errors have no error code; do not invent one for a probe. Read
+`references/edition-2024-patterns.md` when a `... within an implicitly-borrowing pattern` error
+appears, or before you migrate a crate: it has the message-to-fix table, the edition 2021
+meaning of `mut`, and the `rust_2024_incompatible_pat` migration steps.
 
 Do not copy a pattern from an edition 2021 example into an edition 2024 crate without compiling
 it in the target crate.
 
 ## Related skills
 
-Each applies when it is installed.
-
-| Skill | Boundary |
-| --- | --- |
-| `rust-borrow-semantics` | Temporary scopes, place expressions, and two-phase borrows |
-| `rust-compiler-errors` | General E0382, E0507, E0509, E0499, and E0502 triage |
-| `rust-discipline` | Exhaustiveness policy and public API review |
-| `rust-callback-bounds` | Closure patterns and higher-ranked callback bounds |
-| `cargo-workflows` | Edition migration and compatibility lints |
+When installed: `rust-borrow-semantics` owns temporary scopes and two-phase borrows,
+`rust-compiler-errors` owns general E0382, E0507, and E0499 triage, and `rust-callback-bounds`
+owns closure patterns and higher-ranked callback bounds.

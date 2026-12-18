@@ -40,8 +40,7 @@ panic = "unwind"
   `rust-android-build` skill, `ios-release` in the `rust-ios-build` skill, when they are
   installed. Do not add `mobile-release` next to it.
 - Measure `opt-level = "z"` against `"s"` and `3` on the real artifact before you ship it. Both
-  `"s"` and `"z"` disable loop vectorization, so a compute-bound path can prefer `3`. The
-  `rust-performance` skill has the measurement workflow, when it is installed.
+  `"s"` and `"z"` disable loop vectorization, so a compute-bound path can prefer `3`.
 - Select the profile from a host build property. Give local development a separate default, so a
   debug loop does not pay for a release build.
 
@@ -79,17 +78,18 @@ crate, and its doc-tests cannot compile.
   crates.
 - A raw JNI or C crate exports `extern "system" fn` or `extern "C" fn` entry points with
   `#[unsafe(no_mangle)]` (required on edition 2024, accepted on every edition since Rust 1.82).
-  Do not put `pub` on an export that takes a raw pointer. The export does not need `pub`, and a
-  `pub` safe entry point that dereferences a raw pointer argument fails the deny-by-default
-  `clippy::not_unsafe_ptr_arg_deref`. On jni 0.22, do not type `Java_*` symbol names by hand:
-  use `#[jni_mangle]` or `native_method!` with `RegisterNatives`. The `rust-jni` skill owns the
-  entry-point design.
+  Declare an export that dereferences a raw pointer argument `unsafe extern "C" fn` and give it
+  a `# Safety` section that states the pointer contract. A `pub` safe entry point that
+  dereferences one fails the deny-by-default `clippy::not_unsafe_ptr_arg_deref` (clippy
+  1.99.1). Do not remove `pub` to silence the lint: `#[unsafe(no_mangle)]` exports the symbol
+  either way, so the caller still gets a safe signature over an unchecked pointer. Visibility
+  is a separate decision. On jni 0.22, do not type `Java_*` symbol names by hand:
+  use `#[jni_mangle]` or `native_method!` with `RegisterNatives`.
 - Keep the unsafe-documentation lints at the workspace level, and satisfy them: write the
-  `# Safety` section or the `// SAFETY:` comment. Do not relax them for a binding crate. The
-  `rust-lints` skill has the binding-layer lint rules, when it is installed.
+  `# Safety` section or the `// SAFETY:` comment. Do not relax them for a binding crate.
 - A UniFFI crate uses the proc-macro path: `#[uniffi::export]`, `#[derive(uniffi::Record)]` and
   similar, and `uniffi::setup_scaffolding!()`. UniFFI generates the entry points, so write no
-  `#[no_mangle]` functions. Gate the bindgen CLI behind a feature, so a default workspace build
+  `#[unsafe(no_mangle)]` functions. Gate the bindgen CLI behind a feature, so a default workspace build
   never compiles it:
 
 ```toml
@@ -101,8 +101,9 @@ name = "uniffi-bindgen"
 required-features = ["cli"]
 ```
 
-The `uniffi-packaging-versioning` skill owns binding generation and version pinning. The
-`uniffi-boundary` and `ffi-error-progress-cancel` skills own the boundary design.
+The `uniffi-packaging-versioning` skill owns binding generation and version pinning. Run
+`uniffi-bindgen` from this binary, never from a global `cargo install`: a global binary drifts
+from the `uniffi` version in `Cargo.lock`, and the bindings then fail their checksum check.
 
 ## Native artifact mapping
 
@@ -120,5 +121,10 @@ Kotlin derives this name from the crate, so a renamed artifact breaks the genera
 Setting `[lib] name` in the manifest changes the Cargo output name at the source, which beats a
 copy-and-rename step. It also changes the crate name that Rust dependents import.
 
-A privileged helper executable is not a `System.loadLibrary` target. Build it with a separate
-task and package it as an asset, not into `jniLibs`.
+Build a helper executable in a separate task. Identify which process installs and runs it.
+On Android 10 and later, an ordinary app targeting API 29 or higher cannot execute a file
+extracted from assets into its writable home directory. For an app-launched executable,
+package the ABI-specific executable in the APK and arrange extraction to the native library
+directory at install time. Check the installed path and run it on the target device.
+For a privileged service, use that service's installation mechanism. Packaging grants no
+privileges. See the [Android execution restrictions](https://developer.android.com/about/versions/10/behavior-changes-10#execute-permission).

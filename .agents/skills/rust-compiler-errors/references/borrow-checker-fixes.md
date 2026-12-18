@@ -4,6 +4,7 @@ Worked fixes for the errors in [SKILL.md](../SKILL.md). Every fix compiles on ru
 Each entry states the fix and what it costs, because several of these trade a build error for a
 run-time cost. Read only the section that matches the error.
 
+- [Who owns the value](#who-owns-the-value): E0382 instead of a clone
 - [Disjoint access to one collection](#disjoint-access-to-one-collection): E0499 on two indices
 - [A read borrow that blocks a write](#a-read-borrow-that-blocks-a-write): E0502
 - [A `&self` helper that blocks a field write](#a-self-helper-that-blocks-a-field-write): E0506
@@ -15,6 +16,41 @@ run-time cost. Read only the section that matches the error.
 - [Drop and the borrow checker](#drop-and-the-borrow-checker): E0597, E0502, E0507, E0509,
   E0184, E0367
 - [E0631: a function item is not a coercion site](#e0631-a-function-item-is-not-a-coercion-site)
+
+## Who owns the value
+
+Choose the owner before you add a clone:
+
+| The value is | The answer |
+| --- | --- |
+| Small, and the copy is the point | Clone, or derive `Copy` |
+| Read by several places, never written | `&T`, or `Arc<T>` across a thread |
+| Written by several places | `Arc<Mutex<T>>`; check the lock order |
+| An identity: a connection, a file, a job | One owner; pass `&mut` or a handle |
+| Large and consumed once | Move it; restructure the caller |
+
+This type has no `Clone` impl. Borrow it when the callee only reads it.
+
+```rust,compile_fail,E0599
+struct Job;
+fn main() {
+    let job = Job;
+    let _other = job.clone();
+}
+```
+
+An `Arc` clone adds an owner of the same allocation. The inner type needs no `Clone` impl.
+
+```rust,run
+use std::sync::Arc;
+struct Job;
+fn main() {
+    let job = Arc::new(Job);
+    let other = Arc::clone(&job);
+    assert!(Arc::ptr_eq(&job, &other));
+    assert_eq!(Arc::strong_count(&job), 2);
+}
+```
 
 ## Disjoint access to one collection
 
@@ -272,7 +308,7 @@ Reach for these only after the splits above fail.
 
 | Type | Check | Failure mode | Use when |
 | --- | --- | --- | --- |
-| `Cell<T>` | none, `T: Copy` | none | A small `Copy` field, single thread |
+| `Cell<T>` | none; `get` needs `T: Copy`, while `set`, `replace`, and `take` (`T: Default`) work for any `T` | none | A small field that is replaced whole, never borrowed, single thread |
 | `RefCell<T>` | run time | panics on conflict | A graph shape the compiler cannot verify, single thread |
 | `Mutex<T>` | run time | blocks, or deadlocks | Shared write access across threads |
 | `RwLock<T>` | run time | writer starvation | Many readers, rare writers |
@@ -499,10 +535,10 @@ pub fn take(o: Outer) -> Inner {
 
 When the cleanup must consume the guard's field, make that one field an `Option` and `.take()` it
 in `drop`, or `mem::replace` it. Do not make the aggregate's fields `Option` instead: every method
-then needs an `unwrap`, and a compile-time guarantee becomes a run-time panic. Use
-`std::mem::ManuallyDrop` with `unsafe { ManuallyDrop::take(..) }` only when `size_of` shows that
-the payload has no niche, so `Option` costs space. The `rust-discipline` skill, when it is
-installed, has the full guard pattern.
+then needs an `unwrap`. A consuming method such as `fn into_inner(self) -> Inner { self.inner }`
+on a `Drop` type is E0509 as well; write `std::mem::take(&mut self.inner)` in a `mut self` method
+when the field has a `Default`. The `rust-discipline` skill, when it is installed, owns the guard
+design, the four escape hatches (`ManuallyDrop` included), and drop order.
 
 ### E0184 and E0367: the two `Drop` impl rules
 
