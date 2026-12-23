@@ -104,7 +104,6 @@ pub async fn run() -> ExitCode {
 /// `ratatoskr-notes check-config`: load and validate without binding anything, and exit 0 or 78.
 ///
 /// Both outputs go to stderr: the workspace forbids writing to stdout.
-#[must_use]
 pub fn check_config() -> ExitCode {
     match config::load() {
         Ok(config) => {

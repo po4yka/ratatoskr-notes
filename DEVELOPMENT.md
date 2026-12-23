@@ -5,7 +5,7 @@ AGENTS.md first: it holds the rules that this file does not repeat.
 
 ## Toolchain
 
-`rust-toolchain.toml` pins Rust 1.97.0 with `rustfmt` and `clippy`. `rustup` installs it on the
+`rust-toolchain.toml` pins Rust 1.100.1 with `rustfmt` and `clippy`. `rustup` installs it on the
 first `cargo` command in this directory.
 
 ## Local dependencies
@@ -25,7 +25,7 @@ The test of the outbox relay (`tests/file_events.rs`) needs a NATS server with J
 `NOTES_TEST_NATS_URL`, and the default is `nats://127.0.0.1:4222`. CI starts one; on a laptop:
 
 ```bash
-docker run -d --rm --name notes-nats -p 127.0.0.1:4222:4222 nats:2.15.3-alpine -js
+docker run -d --rm --name notes-nats -p 127.0.0.1:4222:4222 nats:2.15.4-alpine -js
 ```
 
 The test makes the stream `notes_test_events` for the subjects `evt.notes.>` and
@@ -44,7 +44,7 @@ Do not start a system/session service, enable a login daemon, change polkit, or 
 `DBUS_SESSION_BUS_ADDRESS`. Each test creates and terminates its own isolated bus. An absent
 executable is a missing test prerequisite, not a reason to skip these tests.
 
-Minimal `rust:1.97` images do not include this prerequisite. Install it inside the disposable
+Minimal `rust:1.100` images do not include this prerequisite. Install it inside the disposable
 container before the workspace test command (keep the existing PostgreSQL/NATS connections):
 
 ```bash
@@ -121,7 +121,7 @@ database, so that the default database URL reaches it:
 ```bash
 docker run --rm --network container:ratatoskr-notes-postgres -v "$PWD":/src -w /src \
   -e CARGO_TARGET_DIR=/src/target/linux \
-  rust:1.97 cargo test --locked -p ratatoskr-notes --test secret_custody
+  rust:1.100 cargo test --locked -p ratatoskr-notes --test secret_custody
 ```
 
 ## The atomic write of a working tree
@@ -143,7 +143,7 @@ Result on 2026-10-15, macOS on APFS:
 | Direct `std::fs::write` (the fault mode of task 7.7) | 23 | under 1 s |
 | The atomic write, three runs | 0, 0, 0 | 9 to 10 s, most of it in the flush of each write |
 
-The full suite also runs in a `rust:1.97` Linux container before each push.
+The full suite also runs in a `rust:1.100` Linux container before each push.
 
 ## The link-rewrite fixtures
 

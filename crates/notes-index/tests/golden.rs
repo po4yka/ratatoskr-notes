@@ -48,14 +48,12 @@ fn vault_files(root: &Path) -> BTreeMap<String, PathBuf> {
 
 /// `[[link, displayText], ...]` of a list of the metadata cache.
 fn pairs(list: Option<&Value>) -> Vec<(String, String)> {
-    list.and_then(Value::as_array)
-        .map(|items| {
-            items
-                .iter()
-                .map(|item| (text(&item["link"]), text(&item["displayText"])))
-                .collect()
-        })
-        .unwrap_or_default()
+    list.and_then(Value::as_array).map_or_default(|items| {
+        items
+            .iter()
+            .map(|item| (text(&item["link"]), text(&item["displayText"])))
+            .collect()
+    })
 }
 
 fn text(value: &Value) -> String {
@@ -64,17 +62,14 @@ fn text(value: &Value) -> String {
 
 /// A map of the metadata cache from a path to a count.
 fn counts(value: &Value) -> BTreeMap<String, u32> {
-    value
-        .as_object()
-        .map(|map| {
-            map.iter()
-                .map(|(key, count)| {
-                    let count = u32::try_from(count.as_u64().unwrap_or_default()).unwrap_or(0);
-                    (key.clone(), count)
-                })
-                .collect()
-        })
-        .unwrap_or_default()
+    value.as_object().map_or_default(|map| {
+        map.iter()
+            .map(|(key, count)| {
+                let count = u32::try_from(count.as_u64().unwrap_or_default()).unwrap_or(0);
+                (key.clone(), count)
+            })
+            .collect()
+    })
 }
 
 /// What the index of one Markdown file gives, in the shape of the metadata cache.
@@ -135,7 +130,7 @@ fn expected(file: &Value) -> Observed {
         frontmatter_links: cache
             .get("frontmatterLinks")
             .and_then(Value::as_array)
-            .map(|items| {
+            .map_or_default(|items| {
                 items
                     .iter()
                     .map(|item| {
@@ -146,28 +141,24 @@ fn expected(file: &Value) -> Observed {
                         )
                     })
                     .collect()
-            })
-            .unwrap_or_default(),
+            }),
         tags: file["getAllTags"]
             .as_array()
-            .map(|tags| tags.iter().map(text).collect())
-            .unwrap_or_default(),
+            .map_or_default(|tags| tags.iter().map(text).collect()),
         frontmatter: cache.get("frontmatter").cloned(),
         headings: cache
             .get("headings")
             .and_then(Value::as_array)
-            .map(|items| {
+            .map_or_default(|items| {
                 items
                     .iter()
                     .map(|item| (item["level"].as_u64().unwrap_or(0), text(&item["heading"])))
                     .collect()
-            })
-            .unwrap_or_default(),
+            }),
         blocks: cache
             .get("blocks")
             .and_then(Value::as_object)
-            .map(|blocks| blocks.keys().cloned().collect())
-            .unwrap_or_default(),
+            .map_or_default(|blocks| blocks.keys().cloned().collect()),
         resolved: counts(&file["resolvedLinks"]),
         unresolved: counts(&file["unresolvedLinks"]),
     }

@@ -239,20 +239,20 @@ async fn list_shows_only_the_owners_connections() {
         .await;
 
     let ids = |list: &[u8]| -> Vec<String> {
-        let mut ids: Vec<String> = json(list)["connections"]
-            .as_array()
-            .map(|connections| {
-                connections
-                    .iter()
-                    .map(|connection| {
-                        connection["connection_id"]
-                            .as_str()
-                            .unwrap_or_default()
-                            .to_owned()
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
+        let mut ids: Vec<String> =
+            json(list)["connections"]
+                .as_array()
+                .map_or_default(|connections| {
+                    connections
+                        .iter()
+                        .map(|connection| {
+                            connection["connection_id"]
+                                .as_str()
+                                .unwrap_or_default()
+                                .to_owned()
+                        })
+                        .collect()
+                });
         ids.sort();
         ids
     };
@@ -306,20 +306,17 @@ async fn files_list_the_current_revisions() {
 
     assert_eq!(set, StatusCode::OK);
     assert_eq!(status, StatusCode::OK);
-    let files: Vec<(String, String)> = json(&list)["files"]
-        .as_array()
-        .map(|files| {
-            files
-                .iter()
-                .map(|file| {
-                    (
-                        file["path"].as_str().unwrap_or_default().to_owned(),
-                        file["revision"].as_str().unwrap_or_default().to_owned(),
-                    )
-                })
-                .collect()
-        })
-        .unwrap_or_default();
+    let files: Vec<(String, String)> = json(&list)["files"].as_array().map_or_default(|files| {
+        files
+            .iter()
+            .map(|file| {
+                (
+                    file["path"].as_str().unwrap_or_default().to_owned(),
+                    file["revision"].as_str().unwrap_or_default().to_owned(),
+                )
+            })
+            .collect()
+    });
     assert_eq!(
         files,
         [
@@ -417,26 +414,21 @@ fn fixture_files(root: &std::path::Path) -> Vec<(String, PathBuf)> {
 
 /// A map of the metadata cache from a path to a count.
 fn counts(value: &Value) -> BTreeMap<String, u64> {
-    value
-        .as_object()
-        .map(|map| {
-            map.iter()
-                .map(|(key, count)| (key.clone(), count.as_u64().unwrap_or_default()))
-                .collect()
-        })
-        .unwrap_or_default()
+    value.as_object().map_or_default(|map| {
+        map.iter()
+            .map(|(key, count)| (key.clone(), count.as_u64().unwrap_or_default()))
+            .collect()
+    })
 }
 
 /// The link texts of a list of the metadata cache.
 fn link_texts(list: Option<&Value>) -> Vec<String> {
-    list.and_then(Value::as_array)
-        .map(|items| {
-            items
-                .iter()
-                .map(|item| item["link"].as_str().unwrap_or_default().to_owned())
-                .collect()
-        })
-        .unwrap_or_default()
+    list.and_then(Value::as_array).map_or_default(|items| {
+        items
+            .iter()
+            .map(|item| item["link"].as_str().unwrap_or_default().to_owned())
+            .collect()
+    })
 }
 
 /// Every difference between the index route of one file and the engine output for it.
@@ -476,20 +468,17 @@ fn index_differences(path: &str, answer: &Value, engine: &Value) -> Vec<String> 
             counts(&engine["resolvedLinks"])
         ));
     }
-    let backlinks: BTreeMap<String, u64> = answer["backlinks"]
-        .as_array()
-        .map(|items| {
-            items
-                .iter()
-                .map(|item| {
-                    (
-                        item["path"].as_str().unwrap_or_default().to_owned(),
-                        item["count"].as_u64().unwrap_or_default(),
-                    )
-                })
-                .collect()
-        })
-        .unwrap_or_default();
+    let backlinks: BTreeMap<String, u64> = answer["backlinks"].as_array().map_or_default(|items| {
+        items
+            .iter()
+            .map(|item| {
+                (
+                    item["path"].as_str().unwrap_or_default().to_owned(),
+                    item["count"].as_u64().unwrap_or_default(),
+                )
+            })
+            .collect()
+    });
     if backlinks != counts(&engine["backlinks"]) {
         problems.push(format!(
             "{path}: backlinks {backlinks:?}, engine {:?}",

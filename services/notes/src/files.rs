@@ -94,8 +94,7 @@ pub fn media_type(path: &str) -> &'static str {
     let extension = Path::new(path)
         .extension()
         .and_then(|extension| extension.to_str())
-        .map(str::to_ascii_lowercase)
-        .unwrap_or_default();
+        .map_or_default(str::to_ascii_lowercase);
     match extension.as_str() {
         "md" | "markdown" => "text/markdown",
         "txt" => "text/plain",

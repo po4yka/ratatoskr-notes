@@ -40,7 +40,7 @@ async fn missing_blob_fails_the_write() {
             code: "notes.write.content_missing"
         }
     );
-    assert!(writer.deliveries(connection).await.is_empty());
+    assert_eq!(writer.deliveries(connection).await, Vec::new());
     assert_eq!(
         writer.current(connection, "Plan.md").await,
         Some(sha256(base))

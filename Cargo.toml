@@ -9,7 +9,7 @@ members = [
 [workspace.package]
 version      = "0.1.0"
 edition      = "2024"
-rust-version = "1.97"                       # equals the pinned toolchain; no MSRV promise we cannot check
+rust-version = "1.100"                      # equals the pinned toolchain; no MSRV promise we cannot check
 license      = "BSD-3-Clause"
 repository   = "https://github.com/po4yka/ratatoskr-notes"
 
@@ -21,16 +21,16 @@ ratatoskr-notes-persistence = { version = "0.1.0", path = "crates/persistence" }
 # ---- fleet contracts ----
 # One revision for every `ratatoskr-*` git dependency: Cargo treats two revisions of one git
 # repository as two different crates, so a mixed pin would split the envelope types in two.
-# a742aed is the one contracts revision of the fleet. It includes the SITE-028 build identity
+# f8e3d4d1 is the one contracts revision of the fleet. It includes the SITE-028 build identity
 # and the OBS-024 write/conflict types beside the OBS-023 notes types.
-ratatoskr-error-contracts = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "a742aed1a60762d87cd07be516c56dd34564e0d2" }
-ratatoskr-event-envelope  = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "a742aed1a60762d87cd07be516c56dd34564e0d2" }
-ratatoskr-identifiers     = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "a742aed1a60762d87cd07be516c56dd34564e0d2" }
-ratatoskr-notes-contracts = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "a742aed1a60762d87cd07be516c56dd34564e0d2" }
+ratatoskr-error-contracts = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "f8e3d4d17ef51a0122856d6bd02d486490c984af" }
+ratatoskr-event-envelope  = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "f8e3d4d17ef51a0122856d6bd02d486490c984af" }
+ratatoskr-identifiers     = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "f8e3d4d17ef51a0122856d6bd02d486490c984af" }
+ratatoskr-notes-contracts = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "f8e3d4d17ef51a0122856d6bd02d486490c984af" }
 # The report of the connect operation, `platform.operation.reported.v1` (workspace design D10).
-ratatoskr-operation-contracts = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "a742aed1a60762d87cd07be516c56dd34564e0d2" }
+ratatoskr-operation-contracts = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "f8e3d4d17ef51a0122856d6bd02d486490c984af" }
 # The blob receipt of the device channels: the shared chunked, resumable transfer contract.
-ratatoskr-blob-transfer-contracts = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "a742aed1a60762d87cd07be516c56dd34564e0d2" }
+ratatoskr-blob-transfer-contracts = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "f8e3d4d17ef51a0122856d6bd02d486490c984af" }
 
 # ---- persistence ----
 # No `migrate` feature: the schema is one file, `include_str!`d into the binary by
@@ -41,7 +41,7 @@ sqlx = { version = "0.9.1", default-features = false, features = [
 ] }
 
 # ---- async runtime and HTTP ----
-tokio = { version = "1.54", features = ["rt-multi-thread", "macros", "signal", "net", "time", "sync", "fs", "io-util", "process"] }
+tokio = { version = "1.55", features = ["rt-multi-thread", "macros", "signal", "net", "time", "sync", "fs", "io-util", "process"] }
 # TaskTracker and CancellationToken: the service waits for the connects that run when it stops, and
 # tells each one to fail its login (workspace task 5.17).
 # `io`: the read route streams the bytes of a blob without a copy in memory.
@@ -61,8 +61,8 @@ futures-util = { version = "0.3", default-features = false, features = ["std"] }
 # Rust; the nonce comes from the operating system through `getrandom`.
 chacha20poly1305 = { version = "0.11", default-features = false, features = ["alloc", "getrandom", "zeroize"] }
 # The key file is opened with O_NOFOLLOW, and its owner is compared with the effective uid of the
-# service. rustix makes both calls without `unsafe`; zbus already depends on the same version.
-rustix = { version = "1.1.6", default-features = false, features = ["std", "fs", "process"] }
+# service. rustix makes both calls without `unsafe`.
+rustix = { version = "1.1.7", default-features = false, features = ["std", "fs", "process"] }
 
 # ---- working tree and blob root ----
 # The SHA-256 of a revision (workspace design D7). RustCrypto, pure Rust; sqlx already depends on it.
@@ -104,7 +104,7 @@ metrics-exporter-prometheus = { version = "0.19", default-features = false }
 
 # ---- identifiers, serialization and errors ----
 # `v4`: the random part of an upload resumption token (at least 128 bits of entropy).
-uuid       = { version = "1.29", features = ["v4", "v7", "serde"] }
+uuid       = { version = "1.30", features = ["v4", "v7", "serde"] }
 # The expiry instant of an upload session; `ratatoskr-identifiers` already depends on it.
 jiff       = { version = "1.1", default-features = false, features = ["std"] }
 serde      = { version = "1.0", features = ["derive"] }

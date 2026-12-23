@@ -330,26 +330,23 @@ impl FakeSystemd {
     /// The argument lines that the stub `ob` received, in order.
     pub(crate) fn ob_invocations(&self) -> Vec<String> {
         std::fs::read_to_string(self.directory.path().join("ob.log"))
-            .map(|log| log.lines().map(str::to_owned).collect())
-            .unwrap_or_default()
+            .map_or_default(|log| log.lines().map(str::to_owned).collect())
     }
 
     /// The arguments that the stub `ob` received, one list for each call, in order. Unlike
     /// [`Self::ob_invocations`], an empty argument stays an empty word.
     pub(crate) fn ob_arguments(&self) -> Vec<Vec<String>> {
-        std::fs::read_to_string(self.directory.path().join("ob.args"))
-            .map(|log| {
-                log.lines()
-                    .map(|line| {
-                        line.strip_suffix('\u{1f}')
-                            .unwrap_or(line)
-                            .split('\u{1f}')
-                            .map(str::to_owned)
-                            .collect()
-                    })
-                    .collect()
-            })
-            .unwrap_or_default()
+        std::fs::read_to_string(self.directory.path().join("ob.args")).map_or_default(|log| {
+            log.lines()
+                .map(|line| {
+                    line.strip_suffix('\u{1f}')
+                        .unwrap_or(line)
+                        .split('\u{1f}')
+                        .map(str::to_owned)
+                        .collect()
+                })
+                .collect()
+        })
     }
 
     /// What the stub `ob` read on standard input for one command, `login` or `sync-setup`.
@@ -763,21 +760,24 @@ impl SystemdBus for FakeSystemd {
         self.journals.follow()
     }
 
-    async fn check_journal(&self) -> Result<(), JournalUnreadable> {
-        if self.directory.path().join("unreadable-journal").exists() {
-            return Err(JournalUnreadable(UNREADABLE_JOURNAL.to_owned()));
-        }
-        Ok(())
+    fn check_journal(&self) -> impl Future<Output = Result<(), JournalUnreadable>> {
+        let unreadable = self.directory.path().join("unreadable-journal").exists();
+        std::future::ready(if unreadable {
+            Err(JournalUnreadable(UNREADABLE_JOURNAL.to_owned()))
+        } else {
+            Ok(())
+        })
     }
 
-    async fn exit_status(&self, unit: &UnitName) -> Result<Option<i32>, BusError> {
-        Ok(self
+    fn exit_status(&self, unit: &UnitName) -> impl Future<Output = Result<Option<i32>, BusError>> {
+        let status = self
             .exit_statuses
             .lock()
             .expect("the exit statuses")
             .iter()
             .rev()
             .find(|(name, _)| name == unit.as_str())
-            .map(|(_, status)| *status))
+            .map(|(_, status)| *status);
+        std::future::ready(Ok(status))
     }
 }

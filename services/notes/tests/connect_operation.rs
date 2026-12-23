@@ -135,8 +135,7 @@ fn phases(reports: &[Value]) -> Vec<(String, String)> {
                 payload.status.as_str().to_owned(),
                 payload
                     .stage
-                    .map(|stage| stage.as_str().to_owned())
-                    .unwrap_or_default(),
+                    .map_or_default(|stage| stage.as_str().to_owned()),
             )
         })
         .collect()

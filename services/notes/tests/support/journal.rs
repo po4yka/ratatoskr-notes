@@ -189,8 +189,7 @@ impl Journals {
             .lines
             .get(unit)
             .and_then(|lines| lines.get(from..))
-            .map(<[Line]>::to_vec)
-            .unwrap_or_default()
+            .map_or_default(<[Line]>::to_vec)
     }
 
     /// A reader of `unit` took the line of time `at`.
@@ -221,17 +220,12 @@ impl Journals {
             .lines
             .get(unit)
             .and_then(|lines| lines.first())
-            .map(|(at, _)| *at)
-            .unwrap_or_default();
-        state
-            .read_at_stop
-            .get(unit)
-            .map(|stops| {
-                stops
-                    .iter()
-                    .map(|read| read.map(|at| at.saturating_sub(first)))
-                    .collect()
-            })
-            .unwrap_or_default()
+            .map_or_default(|(at, _)| *at);
+        state.read_at_stop.get(unit).map_or_default(|stops| {
+            stops
+                .iter()
+                .map(|read| read.map(|at| at.saturating_sub(first)))
+                .collect()
+        })
     }
 }

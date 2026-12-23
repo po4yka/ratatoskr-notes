@@ -68,7 +68,7 @@ async fn chained_edits_apply_in_order() {
         writer.current(connection, "Plan.md").await,
         Some(sha256(second))
     );
-    assert!(writer.deliveries(connection).await.is_empty());
+    assert_eq!(writer.deliveries(connection).await, Vec::new());
 
     writer.cleanup().await;
 }

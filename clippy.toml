@@ -1,4 +1,4 @@
-msrv = "1.97"
+msrv = "1.100"
 
 # Test bodies may assert with unwrap/expect; production code may not (the workspace lints deny both).
 allow-unwrap-in-tests = true

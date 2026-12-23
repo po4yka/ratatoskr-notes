@@ -27,9 +27,7 @@ impl Writer {
         connection_id: Uuid,
         after: Option<&str>,
     ) -> Answer {
-        let query = after
-            .map(|cursor| format!("?after={cursor}"))
-            .unwrap_or_default();
+        let query = after.map_or_default(|cursor| format!("?after={cursor}"));
         send_with(
             &self.channel.router,
             Method::GET,

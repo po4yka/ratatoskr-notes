@@ -240,7 +240,10 @@ async fn resolution_races_vault_change() {
         Some(sha256(later))
     );
     assert_eq!(read.body["state"], "open", "the first conflict stays open");
-    assert!(writer.events_of(connection, RESOLVED).await.is_empty());
+    assert_eq!(
+        writer.events_of(connection, RESOLVED).await,
+        Vec::<serde_json::Value>::new()
+    );
 
     writer.cleanup().await;
 }
@@ -445,8 +448,7 @@ async fn oversized_texts_are_left_out() {
     assert_eq!(read.status, axum::http::StatusCode::OK, "{:?}", read.body);
     let texts: Vec<String> = read.body["texts"]
         .as_object()
-        .map(|texts| texts.keys().cloned().collect())
-        .unwrap_or_default();
+        .map_or_default(|texts| texts.keys().cloned().collect());
     assert_eq!(texts, Vec::<String>::new(), "no side over the cap is read");
     assert_eq!(
         read.body["texts_over_limit"],

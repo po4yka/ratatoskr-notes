@@ -179,7 +179,7 @@ deploy, measure the host against `main`, or take what runs there for the state o
 
 One machine, and no second one: a Raspberry Pi 5, `aarch64`, 4 cores, 16 GiB RAM, no disk swap,
 Debian 12, glibc 2.36, systemd 252, 16 KiB pages, root moving to an NVMe SSD. One unit supervises
-the one `ratatoskr-notes` process. Four template units run Obsidian Headless (`ob`, Node.js 22) per
+the one `ratatoskr-notes` process. Four template units run Obsidian Headless (`ob`, Node.js 26) per
 `sync` connection: `ratatoskr-notes-sync-pull@<id>` or `ratatoskr-notes-sync-bidi@<id>`,
 `ratatoskr-notes-login@<id>` and `ratatoskr-notes-cleanup@<id>`. Other tenants share the PostgreSQL
 17 cluster, NATS, memory and CPU. One person operates it over `ssh`: no orchestrator, pod, replica,

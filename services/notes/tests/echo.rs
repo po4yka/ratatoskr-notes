@@ -42,7 +42,7 @@ async fn own_write_is_acknowledged_once() {
         }),
         "the echo acknowledges the write"
     );
-    assert!(writer.deliveries(connection).await.is_empty());
+    assert_eq!(writer.deliveries(connection).await, Vec::new());
     assert_eq!(
         writer.changed(connection).await,
         [sha256(base), sha256(mine)],

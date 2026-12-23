@@ -259,8 +259,7 @@ pub(super) async fn read_index<B: SystemdBus>(
         .map(|(_, index)| index.clone());
     let links = index
         .as_ref()
-        .map(|index| links_of(&vault, &file.path, index))
-        .unwrap_or_default();
+        .map_or_default(|index| links_of(&vault, &file.path, index));
     let backlinks = graph
         .backlinks(&file.path)
         .into_iter()

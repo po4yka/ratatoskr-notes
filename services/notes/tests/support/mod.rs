@@ -252,7 +252,7 @@ pub(crate) async fn send_tcp_as(
             attempt => break attempt.expect("the listener of the service can be reached"),
         }
     };
-    let body = body.map(|json| json.to_string()).unwrap_or_default();
+    let body = body.map_or_default(|json| json.to_string());
     let request = format!(
         "{method} {path} HTTP/1.1\r\nhost: {address}\r\n{USER_HEADER}: {owner}\r\n\
          {OPERATION_HEADER}: {}\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\

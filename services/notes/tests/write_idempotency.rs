@@ -108,7 +108,7 @@ async fn reused_key_with_other_content_is_invalid() {
             code: "notes.request.invalid"
         }
     );
-    assert!(writer.deliveries(connection).await.is_empty());
+    assert_eq!(writer.deliveries(connection).await, Vec::new());
     assert_eq!(writes(&writer, connection).await, 1);
     assert_eq!(
         writer.current(connection, "Plan.md").await,

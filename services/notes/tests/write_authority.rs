@@ -37,7 +37,7 @@ async fn foreign_connection_is_not_found() {
             code: "notes.connection.not_found"
         }
     );
-    assert!(writer.deliveries(connection).await.is_empty());
+    assert_eq!(writer.deliveries(connection).await, Vec::new());
     assert_eq!(
         writer.current(connection, "Plan.md").await,
         Some(sha256(base))
@@ -65,7 +65,7 @@ async fn write_mode_off_is_refused() {
             code: "notes.write.disabled"
         }
     );
-    assert!(writer.deliveries(connection).await.is_empty());
+    assert_eq!(writer.deliveries(connection).await, Vec::new());
     assert_eq!(
         writer.current(connection, "Plan.md").await,
         Some(sha256(base))
