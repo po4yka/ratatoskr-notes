@@ -2,8 +2,10 @@
 
 > Status: target architecture, partly implemented. README.md under Project status lists what
 > exists. The cross-repository design is `ratatoskr-workspace` ADR-0010, `docs/NOTES_AND_SITES.md`
-> and the change `add-notes-vault-connections`, design D1 to D12, with `add-notes-write-back` for the
-> write path. This file does not repeat it; it shows where each part lives in this repository.
+> and the `notes-*.md` files of its `docs/specs/`. This file does not repeat it; it shows where each
+> part lives in this repository. A code comment that cites a "workspace design D<n>" means the
+> historical design of [the vault connections](https://github.com/po4yka/ratatoskr-workspace/blob/238d0f1/openspec/changes/add-notes-vault-connections/design.md)
+> or of [the write path](https://github.com/po4yka/ratatoskr-workspace/blob/238d0f1/openspec/changes/add-notes-write-back/design.md).
 
 ## 1. Components
 

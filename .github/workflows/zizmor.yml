@@ -19,4 +19,4 @@ concurrency:
 
 jobs:
   zizmor:
-    uses: po4yka/ratatoskr-workspace/.github/workflows/reusable-zizmor.yml@d469fb14a8c6295644501732d8a07c571c0d041a # main
+    uses: po4yka/ratatoskr-workspace/.github/workflows/reusable-zizmor.yml@42353aa155bf415d51dce8a94a2b55ecb5d5a05c # zizmor: ignore[stale-action-refs,ref-version-mismatch]

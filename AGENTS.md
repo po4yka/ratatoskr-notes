@@ -61,36 +61,35 @@ Ask before you write anything they forbid.
 
 ## How a change starts
 
-Every non-trivial change starts as an OpenSpec change, so the owner can read the plan before the code
-exists. A typo, a documentation correction and a dependency bump are trivial. A change to behaviour,
-a contract, a schema or a security boundary is not. Stop after the plan, unless the request already
-asks for the implementation.
+Every non-trivial change starts as a short plan, so the owner can read it before the code exists. A
+typo, a documentation correction and a dependency bump are trivial. A change to behaviour, a contract,
+a schema or a security boundary is not. Stop after the plan, unless the request already asks for the
+implementation.
 
-| Step | Claude Code | Codex | OpenCode |
-|---|---|---|---|
-| Explore an unclear shape | `/opsx:explore` | `$openspec-explore` | `/opsx-explore` |
-| Write the plan in `openspec/changes/<id>/` | `/opsx:propose` | `$openspec-propose` | `/opsx-propose` |
-| Build it | `/opsx:apply` | `$openspec-apply-change` | `/opsx-apply` |
-| Fold the deltas into `openspec/specs/` | `/opsx:archive` | `$openspec-archive-change` | `/opsx-archive` |
+- **Plan:** `docs/plans/<name>.md`, one page at most: the goal, the decisions with their reasons, the
+  steps, and the check that proves the result. Delete it in the commit that finishes the work, because
+  Git keeps it.
+- **Spec:** `docs/specs/<topic>.md` says in plain prose how the system behaves today. Change it in the
+  same commit as the behaviour. State what a reader can check against the code: rules, limits, names,
+  failures. Leave out history, plans and run reports.
 
-`openspec/specs/` holds the behaviour that is true today, and it grows only from changes. Do not
-convert the documents in `docs/` into specs in bulk: such a set is stale on the day it lands.
-Behaviour that more than one repository can see belongs in the `ratatoskr-workspace` store. Cite that
-spec from a local proposal instead of restating it.
+Neither file has a required template, and no tool validates them. Behaviour that more than one
+repository can see belongs in `docs/specs/` of `ratatoskr-workspace`. Link to that spec instead of
+restating it.
 
 ### Tests come first
 
-The task list carries a pair per behaviour: one task adds a failing test, and the next makes it pass.
+Work on one behaviour at a time: add a failing test, then make it pass.
 
-- Run the new test before the implementation, and confirm that it fails for the reason the task
-  states, not for a compile error or a typo.
+- Run the new test before the implementation, and confirm that it fails for the reason you expect, not
+  for a compile error or a typo.
 - Test behaviour that a user or a consumer can observe. A test that repeats the implementation proves
   nothing.
 - A refactor comes after the tests are green. It changes no behaviour.
-- A task that cannot start from a failing test says why in one line. Configuration, documentation and
+- When a step cannot start from a failing test, say why in one line. Configuration, documentation and
   generated files are the usual reasons.
-- Tick a task only after its test ran. CI rejects a change that was archived with an unticked task,
-  but nothing can check the order of the two commits, so report the order honestly.
+- Call a step done only after its test ran. No check can see the order of the two commits, so report
+  the order honestly.
 
 ## Rust skills
 

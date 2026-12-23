@@ -37,8 +37,8 @@ Notes owns the connections, the encrypted Obsidian secrets of a `sync` connectio
 revisions and their bytes, and the index. It does not own identity, device pairing, analysis or
 search.
 
-The design is in `ratatoskr-workspace`: ADR-0010, `docs/NOTES_AND_SITES.md`, and the changes
-`openspec/changes/add-notes-vault-connections/` and `openspec/changes/add-notes-write-back/`.
+The design is in `ratatoskr-workspace`: ADR-0010, `docs/NOTES_AND_SITES.md`, and the `notes-*.md` files of
+`docs/specs/`. The behaviour that only this repository can see is in [docs/specs/](docs/specs/).
 
 ## Interfaces
 
@@ -181,7 +181,7 @@ change the committed sequence.
 
 ## Writes
 
-The write path of workspace change `add-notes-write-back` (OBS-024). Edge publishes each write as
+The write path (OBS-024). Edge publishes each write as
 the command `notes.file.write_requested.v1` (contract `notes/write-request.v1`) with the operation
 `notes.file.write`. Notes reads the commands through the durable `ratatoskr_notes_write_requests`
 on the stream `ratatoskr_commands`, with the filter `cmd.notes.file.write_requested.v1`. Edge
@@ -520,14 +520,14 @@ one-time code and is never stored.
   journal namespace of the sync units with one follower that starts again, the reads of a working
   tree beneath its root, the umask rule of the blob store, and the split trees and clients roots.
   The journal namespace and its ACL wait for a check on a real Debian 12 host.
-- [ ] The pull-only session of spike 3.3 and its replay test (tasks 6.5 and 6.6).
+- [ ] The replay test of a recorded pull-only session. The owner removed it from acceptance.
 - [x] Index, file events and the read API (group 7), and the connect operation of workspace design
   D10 (notes tasks 7.9 and 7.10).
 - [x] Device channel routes (group 8, tasks 8.1 to 8.8): change batches, uploads and the
   manifest.
 - [x] Review follow-ups of group 7 (tasks 8.9 to 8.16): a case-only rename, `.obsidian/` and
   `.trash/` by path key, the end of a device connect, and the correlation of the reports.
-- [x] The write path of workspace change `add-notes-write-back` (OBS-024): the queue, the base check,
+- [x] The write path (OBS-024): the queue, the base check,
   conflicts, the write mode, the delivery on each channel and the link rewrite.
 - [x] The internal index route for `ratatoskr-sites`, and the uploads of a site owner session
   (SITE-027).
