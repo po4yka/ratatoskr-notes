@@ -1,0 +1,95 @@
+# Commands that destroy work Git cannot bring back, or that skip the credential hook.
+#
+# This file is identical in every Ratatoskr repository. `.claude/settings.json` and `opencode.json`
+# hold the same list for the other two assistants, and docs/AGENT_HARNESS.md in ratatoskr-workspace
+# gives the reason for each entry. Codex loads it only after you trust the project.
+#
+# A rule matches a command prefix, so `git push origin main --force` is not caught here. The rule in
+# AGENTS.md still applies to it.
+
+prefix_rule(
+    pattern = ["git", "push", ["--force", "-f", "--mirror"]],
+    decision = "forbidden",
+    justification = "Rewrites published history. Ask the owner to run it.",
+    match = ["git push --force origin main", "git push -f"],
+    not_match = ["git push origin main", "git push -u origin topic"],
+)
+
+prefix_rule(
+    pattern = ["git", "reset", "--hard"],
+    decision = "forbidden",
+    justification = "Discards uncommitted work. Commit first, or use `git stash push`.",
+    match = ["git reset --hard HEAD~1"],
+    not_match = ["git reset HEAD~1", "git reset --soft HEAD~1"],
+)
+
+prefix_rule(
+    pattern = ["git", "clean"],
+    decision = "forbidden",
+    justification = "Deletes untracked files, which Git cannot restore. Remove the named file.",
+    match = ["git clean -fd"],
+)
+
+prefix_rule(
+    pattern = ["git", ["checkout", "restore"], "."],
+    decision = "forbidden",
+    justification = "Discards every uncommitted change. Restore the named file.",
+    match = ["git checkout .", "git restore ."],
+    not_match = ["git checkout main", "git restore src/lib.rs"],
+)
+
+prefix_rule(
+    pattern = ["git", "checkout", "--", "."],
+    decision = "forbidden",
+    justification = "Discards every uncommitted change. Restore the named file.",
+    match = ["git checkout -- ."],
+    not_match = ["git checkout -- src/lib.rs"],
+)
+
+prefix_rule(
+    pattern = ["git", "stash", ["drop", "clear"]],
+    decision = "forbidden",
+    justification = "Deletes stashed work. Leave the stash and report it.",
+    match = ["git stash drop", "git stash clear"],
+    not_match = ["git stash push", "git stash list"],
+)
+
+prefix_rule(
+    pattern = ["git", "branch", "-D"],
+    decision = "forbidden",
+    justification = "Deletes a branch without checking that it is merged. Use `git branch -d`.",
+    match = ["git branch -D topic"],
+    not_match = ["git branch -d topic"],
+)
+
+prefix_rule(
+    pattern = ["git", "worktree", "remove", ["--force", "-f"]],
+    decision = "forbidden",
+    justification = "Deletes a worktree with uncommitted work. Use `git worktree remove` alone.",
+    match = ["git worktree remove --force ../topic"],
+    not_match = ["git worktree remove ../topic"],
+)
+
+prefix_rule(
+    pattern = ["git", "tag", ["-d", "--delete"]],
+    decision = "forbidden",
+    justification = "Tags name published snapshots. Ask the owner.",
+    match = ["git tag -d v1"],
+    not_match = ["git tag --list"],
+)
+
+prefix_rule(
+    pattern = ["git", "commit", "--no-verify"],
+    decision = "forbidden",
+    justification = "Skips the hook that finds credentials. Fix what the hook reports.",
+    match = ["git commit --no-verify -m x"],
+    not_match = ["git commit -m x"],
+)
+
+prefix_rule(
+    pattern = ["gh", ["repo", "release"], "delete"],
+    decision = "forbidden",
+    justification = "Deletes published work. Ask the owner.",
+    match = ["gh release delete v1", "gh repo delete x"],
+    not_match = ["gh release view v1"],
+)

@@ -8,8 +8,9 @@ and analyse the notes.
 > **Status:** in development. The service starts, applies the `notes` schema, serves its operator
 > plane, connects and removes vaults with the connect operation, runs the Obsidian login and the
 > Sync supervisor of a `sync` connection, records each file revision with its event and its index,
-> relays its outbox to NATS, serves the read routes, and takes the change batches, the uploads and
-> the manifests of the `plugin` and `cli` device channels.
+> relays its outbox to NATS, serves the read routes, takes the change batches, the uploads and
+> the manifests of the `plugin` and `cli` device channels, and delivers the writes of the owner to a
+> connection with their conflicts and link rewrites.
 
 > [!IMPORTANT]
 > **Ratatoskr is in development.** No database holds data that has to survive a schema change.
@@ -36,8 +37,8 @@ Notes owns the connections, the encrypted Obsidian secrets of a `sync` connectio
 revisions and their bytes, and the index. It does not own identity, device pairing, analysis or
 search.
 
-The design is in `ratatoskr-workspace`: ADR-0010, `docs/NOTES_AND_SITES.md`, and the change
-`openspec/changes/add-notes-vault-connections/`.
+The design is in `ratatoskr-workspace`: ADR-0010, `docs/NOTES_AND_SITES.md`, and the changes
+`openspec/changes/add-notes-vault-connections/` and `openspec/changes/add-notes-write-back/`.
 
 ## Interfaces
 
@@ -526,6 +527,10 @@ one-time code and is never stored.
   manifest.
 - [x] Review follow-ups of group 7 (tasks 8.9 to 8.16): a case-only rename, `.obsidian/` and
   `.trash/` by path key, the end of a device connect, and the correlation of the reports.
+- [x] The write path of workspace change `add-notes-write-back` (OBS-024): the queue, the base check,
+  conflicts, the write mode, the delivery on each channel and the link rewrite.
+- [x] The internal index route for `ratatoskr-sites`, and the uploads of a site owner session
+  (SITE-027).
 
 ## Development
 

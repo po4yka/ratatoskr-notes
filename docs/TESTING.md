@@ -21,4 +21,7 @@ docker compose up -d --wait
 cargo test --workspace --locked
 ```
 
+The whole suite also needs a NATS server with JetStream and `dbus-daemon` on `PATH`; `DEVELOPMENT.md`
+under Local dependencies tells you how to get both.
+
 `DEVELOPMENT.md` holds the whole gate.

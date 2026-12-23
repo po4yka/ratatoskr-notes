@@ -8,7 +8,7 @@ context: |
 
   Stack: Rust/Tokio, axum, SQLx/PostgreSQL, systemd template units driven through the D-Bus API, Obsidian Headless (`ob`, Node.js 22) for the `sync` channel, tracing.
 
-  The service foundation exists: a two-package Rust workspace, strict configuration, the operator plane, one editable `notes` schema, disposable-database tests, and CI. The cross-repository plan is the workspace change `add-notes-vault-connections` (OBS-023) and its specs `notes-vault-connections`, `notes-device-channels`, `notes-file-changes` and `notes-file-index`.
+  A three-package Rust workspace implements the connections, the three channels, the file revisions and events, the index and read API, and the write path with its conflicts and link rewrites. README.md under Project status lists what is open. The cross-repository plan is the workspace change `add-notes-vault-connections` (OBS-023) with its specs `notes-vault-connections`, `notes-device-channels`, `notes-file-changes` and `notes-file-index`, and the workspace change `add-notes-write-back` (OBS-024) with its specs `notes-write-command`, `notes-write-delivery`, `notes-link-rewrite` and `notes-device-channels`.
 
   The gate command list is the fenced block in DEVELOPMENT.md. That list and .github/workflows/ci.yml are one list, and a step in ci.yml fails when they differ, so change both or neither.
 

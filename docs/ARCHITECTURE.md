@@ -2,8 +2,8 @@
 
 > Status: target architecture, partly implemented. README.md under Project status lists what
 > exists. The cross-repository design is `ratatoskr-workspace` ADR-0010, `docs/NOTES_AND_SITES.md`
-> and the change `add-notes-vault-connections`, design D1 to D12. This file does not repeat it; it
-> shows where each part lives in this repository.
+> and the change `add-notes-vault-connections`, design D1 to D12, with `add-notes-write-back` for the
+> write path. This file does not repeat it; it shows where each part lives in this repository.
 
 ## 1. Components
 
@@ -41,7 +41,8 @@
 | Package | Path | Holds |
 |---|---|---|
 | `ratatoskr-notes-persistence` | `crates/persistence` | The pool, the embedded schema, the queries, the disposable test database. |
-| `ratatoskr-notes` | `services/notes` | Configuration, the process lifecycle, the operator plane and the domain routes. |
+| `ratatoskr-notes-index` | `crates/notes-index` | The Markdown index, Obsidian's link resolution, the path keys and the link rewrite. |
+| `ratatoskr-notes` | `services/notes` | Configuration, the process lifecycle, the operator plane, the domain routes, the channels, the writes and the systemd supervisor. |
 
 ## 3. Storage
 
@@ -49,6 +50,6 @@
 |---|---|
 | Database | schema `notes`, role `ratatoskr_notes`, database `ratatoskr` |
 | Note file bytes | `/mnt/nvme/ratatoskr/blobs/ratatoskr-notes/sha256/<2 hex>/<rest>` |
-| Sync working tree | `/mnt/nvme/ratatoskr/notes/trees/<id>`, mode 2750, owner `ratatoskr-notes-sync`, group `ratatoskr-notes-trees` |
+| Sync working tree | `/mnt/nvme/ratatoskr/notes/trees/<id>`, mode 2770, owner `ratatoskr-notes-sync`, group `ratatoskr-notes-trees` |
 | Headless client state | `/mnt/nvme/ratatoskr/notes/clients/<id>`, mode 0700, owner `ratatoskr-notes-sync` |
 | Obsidian secrets key | `/etc/ratatoskr/notes-secrets.key` |
