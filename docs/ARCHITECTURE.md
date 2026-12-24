@@ -30,6 +30,10 @@
   `tags`, `headings`, `blocks`, `links` and `embeds`, each link with `link`, `display_text`, `form`
   and `target` (the resolved vault path, or `null`). Its only caller is `ratatoskr-sites`, which
   builds site releases with the resolution of notes instead of its own. The route reads no claim.
+  The optional query parameter `owner=<uuid>` names the user for whom Sites reads: a connection of
+  another owner then answers `404` `notes.connection.not_found`, exactly as a missing one. Without
+  it the owner is not checked. A value that is not a UUID, a repeated `owner` and an unknown
+  parameter answer `400` `notes.request.invalid`.
   Its guard is the peer address: a loopback peer reads it, and any other peer, or a request whose
   peer is not known, gets the empty `404` of an unknown route. Edge's `/v1/notes` row never maps a
   path to `/internal/` (Platform's `gateway.rs::no_public_path_reaches_notes_internal`).

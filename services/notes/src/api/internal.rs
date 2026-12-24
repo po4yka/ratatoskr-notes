@@ -8,6 +8,11 @@
 //! loopback peer: any other peer, and a request whose peer is not known, gets exactly the answer of
 //! an unknown route, so the route is not disclosed when the listener is bound wider by mistake.
 //!
+//! The optional query parameter `owner=<uuid>` names the user for whom the caller reads. With it, a
+//! connection of another owner answers exactly as one that does not exist, and neither is logged.
+//! Without it the owner is not checked. A value that is not a UUID, a repeated `owner` and an
+//! unknown parameter answer `400` `notes.request.invalid`.
+//!
 //! The answer is `{"files": [...]}`, in the order of the paths. Each file has `path`, `revision`
 //! (the notes-owned `BlobRef` of its current revision), `frontmatter` (an object, or `null`),
 //! `tags`, `headings` (`level`, `heading`), `blocks`, `links` and `embeds`. Each link and embed has
@@ -18,8 +23,8 @@
 use std::net::SocketAddr;
 
 use axum::Json;
-use axum::extract::rejection::PathRejection;
-use axum::extract::{ConnectInfo, Path, Request, State};
+use axum::extract::rejection::{PathRejection, QueryRejection};
+use axum::extract::{ConnectInfo, Path, Query, Request, State};
 use axum::http::StatusCode;
 use axum::middleware::Next;
 use axum::response::{IntoResponse as _, Response};
@@ -45,16 +50,27 @@ pub(super) async fn loopback_only(request: Request, next: Next) -> Response {
     }
 }
 
-/// `GET /internal/connections/{connection_id}/files`. A connection that does not exist, or that
-/// failed or was removed, answers `404` `notes.connection.not_found`.
+/// The query of the index route.
+#[derive(Debug, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct IndexQuery {
+    /// The user for whom the caller reads. The owner is not checked when absent.
+    owner: Option<Uuid>,
+}
+
+/// `GET /internal/connections/{connection_id}/files?owner=<uuid>`. A connection that does not
+/// exist, that failed or was removed, or that is not of the named owner, answers `404`
+/// `notes.connection.not_found`.
 pub(super) async fn list_indexed_files<B: SystemdBus>(
     State(state): State<ApiState<B>>,
     connection_id: Result<Path<Uuid>, PathRejection>,
+    query: Result<Query<IndexQuery>, QueryRejection>,
 ) -> Result<Json<Value>, ApiFault> {
     let Path(connection_id) = connection_id.map_err(|_| ApiFault::NotFound)?;
+    let Query(query) = query.map_err(|_| ApiFault::InvalidRequest)?;
     let rows = state
         .database
-        .indexed_files(connection_id)
+        .indexed_files(connection_id, query.owner)
         .await
         .map_err(|error| {
             tracing::error!(%error, %connection_id, "the index of a connection could not be read");
