@@ -45,6 +45,7 @@ Tests: `services/notes/tests/device_uploads.rs`, `services/notes/tests/device_ch
 - A change batch or a manifest may name only bytes that its own connection uploaded, a revision of one of its own
   files, or the blob of no bytes, which the service stores itself. Any other hash is missing, also when another
   connection holds the bytes: knowing a hash gives no right to read.
+- A change batch or a manifest for a connection of another owner answers `404` before any blob is read.
 - Removing a connection deletes its rows. The bytes stay in the blob root.
 
 Tests: `services/notes/tests/device_channel.rs`, `services/notes/tests/device_uploads.rs`.

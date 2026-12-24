@@ -19,6 +19,7 @@ pub(crate) mod writes;
 
 use std::future::Future;
 use std::net::{Ipv4Addr, SocketAddr};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use axum::Router;
@@ -206,11 +207,25 @@ pub(crate) async fn connect_sync(
     .await
 }
 
-/// A loopback address that no listener holds now. The system selects the port, and the listener
-/// that got it closes again, so that the service under test can bind it.
+/// The first port of [`free_address`]. The range is below the ephemeral ports of Linux and macOS, so
+/// neither an outgoing connection nor a bind to port 0 of another test takes a port of it.
+const FIRST_PORT: u16 = 20_000;
+const PORTS: u16 = 12_000;
+
+/// A loopback address that no listener holds now, and that this test binary did not hand out
+/// before, so that the service under test can bind it and no other test opens it for a moment.
+///
+/// The process id selects the first port, so test binaries that run at the same time rarely meet.
 pub(crate) fn free_address() -> SocketAddr {
-    std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
-        .and_then(|listener| listener.local_addr())
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    let start = std::process::id().wrapping_mul(97);
+    (0..PORTS)
+        .map(|_| {
+            let place = start.wrapping_add(NEXT.fetch_add(1, Ordering::Relaxed));
+            let offset = u16::try_from(place % u32::from(PORTS)).expect("an offset under PORTS");
+            SocketAddr::from((Ipv4Addr::LOCALHOST, FIRST_PORT + offset))
+        })
+        .find(|address| std::net::TcpListener::bind(address).is_ok())
         .expect("a free loopback port")
 }
 

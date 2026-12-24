@@ -41,7 +41,7 @@ async fn index_route_returns_resolved_links_embeds_frontmatter_and_revision() {
         ])
         .await;
     let api = free_address();
-    let route = format!("/internal/connections/{connection}/files");
+    let route = format!("/internal/connections/{connection}/files?owner={OWNER}");
     let request = send_tcp(api, Method::GET, &route, OWNER, None);
     let (answer, stopped) = run_service(
         &writer.channel.fixture,
@@ -159,7 +159,7 @@ async fn send_with_headers(
 async fn internal_route_refuses_a_non_loopback_peer() {
     let writer = Writer::new().await;
     let connection = writer.vault(&[("Home.md", HOME)]).await;
-    let route = format!("/internal/connections/{connection}/files");
+    let route = format!("/internal/connections/{connection}/files?owner={OWNER}");
 
     let (status, _) = get_from(&writer, &route, "127.0.0.1:50000").await;
     assert_eq!(status, StatusCode::OK, "a loopback peer reads the index");
@@ -191,7 +191,7 @@ async fn internal_route_refuses_a_non_loopback_peer() {
 async fn the_peer_address_alone_decides() {
     let writer = Writer::new().await;
     let connection = writer.vault(&[("Home.md", HOME)]).await;
-    let route = format!("/internal/connections/{connection}/files");
+    let route = format!("/internal/connections/{connection}/files?owner={OWNER}");
     let unknown = get_from(&writer, "/internal/unknown", "192.0.2.10:50000").await;
 
     let (status, _) = get_from(&writer, &route, "[::ffff:127.0.0.1]:50000").await;
@@ -235,28 +235,18 @@ async fn owner_parameter_serves_only_a_connection_of_that_owner() {
     let connection = writer.vault(&[("Home.md", HOME)]).await;
     let route = format!("/internal/connections/{connection}/files");
 
-    let without_owner = get_from(&writer, &route, SITES).await;
+    let (status, _) = get_from(&writer, &format!("{route}?owner={OWNER}"), SITES).await;
     assert_eq!(
-        without_owner.0,
+        status,
         StatusCode::OK,
-        "a read without an owner is served"
-    );
-    assert_eq!(
-        get_from(&writer, &format!("{route}?owner={OWNER}"), SITES).await,
-        without_owner,
-        "the owner of the connection reads the same index"
+        "the owner of the connection reads the index"
     );
 
     let missing = Uuid::from_u128(0x0192_0000_0000_7000_8000_0000_0000_0dff);
     let missing = format!("/internal/connections/{missing}/files");
-    let not_found = get_from(&writer, &missing, SITES).await;
+    let not_found = get_from(&writer, &format!("{missing}?owner={OWNER}"), SITES).await;
     assert_eq!(not_found.0, StatusCode::NOT_FOUND);
     assert_eq!(code_of(&not_found.1), "notes.connection.not_found");
-    assert_eq!(
-        get_from(&writer, &format!("{missing}?owner={OWNER}"), SITES).await,
-        not_found,
-        "a missing connection answers the same with an owner"
-    );
     assert_eq!(
         get_from(&writer, &format!("{route}?owner={OTHER_OWNER}"), SITES).await,
         not_found,
@@ -273,6 +263,7 @@ async fn malformed_query_of_the_index_route_is_refused() {
     let route = format!("/internal/connections/{connection}/files");
 
     for query in [
+        String::new(),
         "owner=".to_owned(),
         "owner=somebody".to_owned(),
         format!("owner={OWNER}&owner={OWNER}"),
@@ -284,6 +275,9 @@ async fn malformed_query_of_the_index_route_is_refused() {
         assert_eq!(status, StatusCode::BAD_REQUEST, "{query}");
         assert_eq!(code_of(&body), "notes.request.invalid", "{query}");
     }
+    let (status, body) = get_from(&writer, &route, SITES).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "no query");
+    assert_eq!(code_of(&body), "notes.request.invalid", "no query");
     assert_eq!(
         get_from(
             &writer,

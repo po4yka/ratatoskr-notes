@@ -234,24 +234,21 @@ impl Database {
         .map_err(PersistenceError::Query)
     }
 
-    /// Every present file of the connection `connection_id` with the index of its current
-    /// revision, in the order of their paths, or `None` when the connection does not exist or is
-    /// failed or removed. With `owner_id`, a connection of another owner is also `None`, so a
-    /// caller cannot tell it from one that does not exist. Only the internal index route, on
-    /// loopback, calls it without an owner.
+    /// Every present file of the connection `connection_id` of `owner_id` with the index of its
+    /// current revision, in the order of their paths, or `None` when the connection does not exist,
+    /// is of another owner, or is failed or removed.
     ///
     /// # Errors
     ///
     /// [`PersistenceError::Query`] when a statement fails.
     pub async fn indexed_files(
         &self,
+        owner_id: Uuid,
         connection_id: Uuid,
-        owner_id: Option<Uuid>,
     ) -> Result<Option<Vec<IndexedRow>>, PersistenceError> {
         let exists: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
             "select exists (select 1 from notes.connections
-                            where connection_id = $1
-                              and ($2::uuid is null or owner_id = $2) and {READABLE})"
+                            where connection_id = $1 and owner_id = $2 and {READABLE})"
         )))
         .bind(connection_id)
         .bind(owner_id)

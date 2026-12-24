@@ -1,6 +1,7 @@
 //! The upload sessions of the device channels (spec `notes-device-channels`, the blob receipt of
 //! the shared transfer contract): their bounds, a finalize that runs twice, the uploads that a
-//! removed connection leaves, and the close of an open session (SITE-027).
+//! removed connection leaves, the close of an open session (SITE-027), and the bytes that a batch of
+//! another owner names.
 
 #![allow(
     clippy::expect_used,
@@ -9,6 +10,9 @@
 )]
 
 mod support;
+
+#[cfg(unix)]
+use std::time::Duration;
 
 use axum::http::{Method, StatusCode};
 use ratatoskr_blob_transfer_contracts::{
@@ -19,7 +23,7 @@ use ratatoskr_notes::uploads::{UploadRefusal, Uploads};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use crate::support::channel::{Channel, OTHER_OWNER, OWNER, sha256};
+use crate::support::channel::{Channel, OTHER_OWNER, OWNER, change, sha256};
 use crate::support::writes::{ORIGIN_HEADER, SESSION_KIND_HEADER, Writer};
 use crate::support::{Answer, DEVICE_ID_HEADER, DEVICE_KIND_HEADER, device_of, send_with};
 
@@ -331,4 +335,41 @@ async fn site_owner_closes_its_upload_session() {
     assert_eq!(closed.status, StatusCode::NO_CONTENT, "{:?}", closed.body);
 
     writer.cleanup().await;
+}
+
+/// A batch for a connection of another owner is refused before the blob store is read. The blob
+/// that the batch names is a FIFO here: a read of it waits until a writer opens it.
+#[cfg(unix)]
+#[tokio::test]
+async fn foreign_batch_reads_no_blob() {
+    let channel = Channel::new().await;
+    let foreign = channel
+        .plugin_connection(OTHER_OWNER, "vault-key-foreign-blob")
+        .await;
+    let bytes = b"# The note of the other owner\n";
+    let blob = channel.blobs.path_of(&sha256(bytes)).expect("a blob path");
+    std::fs::create_dir_all(blob.parent().expect("a blob folder")).expect("the blob folder");
+    let made = std::process::Command::new("mkfifo")
+        .arg(&blob)
+        .status()
+        .expect("mkfifo runs");
+    assert!(made.success(), "the FIFO exists");
+
+    let answer = tokio::time::timeout(
+        Duration::from_secs(5),
+        channel.batch(OWNER, foreign, vec![change(1, "created", "Note.md", bytes)]),
+    )
+    .await;
+    // Open both ends, so that a read that waits ends and the runtime can stop.
+    let ends = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&blob);
+    drop(ends.expect("the FIFO opens"));
+
+    let answer = answer.expect("the answer does not wait for the blob");
+    assert_eq!(answer.status, StatusCode::NOT_FOUND, "{:?}", answer.body);
+    assert_eq!(answer.body["code"], "notes.connection.not_found");
+
+    channel.cleanup().await;
 }
