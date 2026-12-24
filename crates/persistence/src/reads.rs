@@ -236,7 +236,9 @@ impl Database {
 
     /// Every present file of the connection `connection_id` with the index of its current
     /// revision, in the order of their paths, or `None` when the connection does not exist or is
-    /// failed or removed. It names no owner: only the internal index route, on loopback, calls it.
+    /// failed or removed. With `owner_id`, a connection of another owner is also `None`, so a
+    /// caller cannot tell it from one that does not exist. Only the internal index route, on
+    /// loopback, calls it without an owner.
     ///
     /// # Errors
     ///
@@ -244,12 +246,15 @@ impl Database {
     pub async fn indexed_files(
         &self,
         connection_id: Uuid,
+        owner_id: Option<Uuid>,
     ) -> Result<Option<Vec<IndexedRow>>, PersistenceError> {
         let exists: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
             "select exists (select 1 from notes.connections
-                            where connection_id = $1 and {READABLE})"
+                            where connection_id = $1
+                              and ($2::uuid is null or owner_id = $2) and {READABLE})"
         )))
         .bind(connection_id)
+        .bind(owner_id)
         .fetch_one(&self.pool)
         .await
         .map_err(PersistenceError::Query)?;

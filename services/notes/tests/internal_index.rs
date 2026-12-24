@@ -12,8 +12,9 @@ mod support;
 
 use axum::http::{Method, StatusCode};
 use serde_json::{Value, json};
+use uuid::Uuid;
 
-use crate::support::channel::{OWNER, sha256};
+use crate::support::channel::{OTHER_OWNER, OWNER, sha256};
 use crate::support::writes::Writer;
 use crate::support::{free_address, run_service, send_tcp};
 
@@ -215,6 +216,84 @@ async fn the_peer_address_alone_decides() {
             "the header {header:?} does not make a remote peer loopback"
         );
     }
+
+    writer.cleanup().await;
+}
+
+/// A loopback peer, as `ratatoskr-sites` is.
+const SITES: &str = "127.0.0.1:50000";
+
+/// The code of the error envelope `body`.
+fn code_of(body: &[u8]) -> Value {
+    let envelope: Value = serde_json::from_slice(body).expect("an error envelope");
+    envelope["code"].clone()
+}
+
+#[tokio::test]
+async fn owner_parameter_serves_only_a_connection_of_that_owner() {
+    let writer = Writer::new().await;
+    let connection = writer.vault(&[("Home.md", HOME)]).await;
+    let route = format!("/internal/connections/{connection}/files");
+
+    let without_owner = get_from(&writer, &route, SITES).await;
+    assert_eq!(
+        without_owner.0,
+        StatusCode::OK,
+        "a read without an owner is served"
+    );
+    assert_eq!(
+        get_from(&writer, &format!("{route}?owner={OWNER}"), SITES).await,
+        without_owner,
+        "the owner of the connection reads the same index"
+    );
+
+    let missing = Uuid::from_u128(0x0192_0000_0000_7000_8000_0000_0000_0dff);
+    let missing = format!("/internal/connections/{missing}/files");
+    let not_found = get_from(&writer, &missing, SITES).await;
+    assert_eq!(not_found.0, StatusCode::NOT_FOUND);
+    assert_eq!(code_of(&not_found.1), "notes.connection.not_found");
+    assert_eq!(
+        get_from(&writer, &format!("{missing}?owner={OWNER}"), SITES).await,
+        not_found,
+        "a missing connection answers the same with an owner"
+    );
+    assert_eq!(
+        get_from(&writer, &format!("{route}?owner={OTHER_OWNER}"), SITES).await,
+        not_found,
+        "a connection of another owner answers exactly as a missing one"
+    );
+
+    writer.cleanup().await;
+}
+
+#[tokio::test]
+async fn malformed_query_of_the_index_route_is_refused() {
+    let writer = Writer::new().await;
+    let connection = writer.vault(&[("Home.md", HOME)]).await;
+    let route = format!("/internal/connections/{connection}/files");
+
+    for query in [
+        "owner=".to_owned(),
+        "owner=somebody".to_owned(),
+        format!("owner={OWNER}&owner={OWNER}"),
+        format!("owner={OWNER}&owner={OTHER_OWNER}"),
+        "user=1".to_owned(),
+        format!("owner={OWNER}&revision=1"),
+    ] {
+        let (status, body) = get_from(&writer, &format!("{route}?{query}"), SITES).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{query}");
+        assert_eq!(code_of(&body), "notes.request.invalid", "{query}");
+    }
+    assert_eq!(
+        get_from(
+            &writer,
+            &format!("{route}?owner=somebody"),
+            "192.0.2.10:50000"
+        )
+        .await,
+        get_from(&writer, "/internal/unknown", "192.0.2.10:50000").await,
+        "a remote peer gets an unknown route, also with a malformed query"
+    );
 
     writer.cleanup().await;
 }
