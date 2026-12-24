@@ -8,10 +8,10 @@
 //! loopback peer: any other peer, and a request whose peer is not known, gets exactly the answer of
 //! an unknown route, so the route is not disclosed when the listener is bound wider by mistake.
 //!
-//! The optional query parameter `owner=<uuid>` names the user for whom the caller reads. With it, a
-//! connection of another owner answers exactly as one that does not exist, and neither is logged.
-//! Without it the owner is not checked. A value that is not a UUID, a repeated `owner` and an
-//! unknown parameter answer `400` `notes.request.invalid`.
+//! The query parameter `owner=<uuid>` names the user for whom the caller reads. A connection of
+//! another owner answers exactly as one that does not exist, and neither is logged. A request
+//! without `owner`, a value that is not a UUID, a repeated `owner` and an unknown parameter answer
+//! `400` `notes.request.invalid`.
 //!
 //! The answer is `{"files": [...]}`, in the order of the paths. Each file has `path`, `revision`
 //! (the notes-owned `BlobRef` of its current revision), `frontmatter` (an object, or `null`),
@@ -54,8 +54,8 @@ pub(super) async fn loopback_only(request: Request, next: Next) -> Response {
 #[derive(Debug, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct IndexQuery {
-    /// The user for whom the caller reads. The owner is not checked when absent.
-    owner: Option<Uuid>,
+    /// The user for whom the caller reads.
+    owner: Uuid,
 }
 
 /// `GET /internal/connections/{connection_id}/files?owner=<uuid>`. A connection that does not
@@ -70,7 +70,7 @@ pub(super) async fn list_indexed_files<B: SystemdBus>(
     let Query(query) = query.map_err(|_| ApiFault::InvalidRequest)?;
     let rows = state
         .database
-        .indexed_files(connection_id, query.owner)
+        .indexed_files(query.owner, connection_id)
         .await
         .map_err(|error| {
             tracing::error!(%error, %connection_id, "the index of a connection could not be read");
