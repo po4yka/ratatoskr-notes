@@ -128,6 +128,15 @@ pub async fn apply_batch(
     let Some(checked) = check(changes) else {
         return Ok(BatchOutcome::Invalid);
     };
+    // A batch of another owner reads no blob. The lock below checks the sender again.
+    if recorder
+        .database()
+        .connection_of_owner(sender.owner_id, connection_id)
+        .await?
+        .is_none()
+    {
+        return Ok(BatchOutcome::NotFound);
+    }
     // The index is read from the blob store before the lock of the connection is taken.
     let mut indexes = Vec::with_capacity(checked.len());
     for change in &checked {
