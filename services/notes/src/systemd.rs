@@ -101,10 +101,10 @@ pub enum JobResult {
 #[non_exhaustive]
 pub enum BusError {
     /// The system bus could not be reached.
-    #[error("the system bus could not be reached")]
+    #[error("the system bus could not be reached: {0}")]
     Unreachable(#[source] Box<dyn std::error::Error + Send + Sync>),
     /// systemd refused the call or the job could not be followed.
-    #[error("systemd refused the call")]
+    #[error("systemd refused the call: {0}")]
     Refused(#[source] Box<dyn std::error::Error + Send + Sync>),
 }
 
@@ -169,6 +169,9 @@ const MANAGER_INTERFACE: &str = "org.freedesktop.systemd1.Manager";
 /// The error name systemd answers for a unit it does not know.
 const NO_SUCH_UNIT: &str = "org.freedesktop.systemd1.NoSuchUnit";
 
+/// The error name systemd answers for the second `Subscribe` of one client.
+const ALREADY_SUBSCRIBED: &str = "org.freedesktop.systemd1.AlreadySubscribed";
+
 /// The interface that carries `ExecMainCode` and `ExecMainStatus`.
 const SERVICE_INTERFACE: &str = "org.freedesktop.systemd1.Service";
 
@@ -223,10 +226,12 @@ impl DbusSystemd {
         let manager = self.manager().await?;
         // systemd sends job signals only to subscribed clients. Subscribe and listen before the
         // call, so the signal of a job that finishes at once is not missed.
-        manager
-            .call_method("Subscribe", &())
-            .await
-            .map_err(|error| BusError::Refused(error.into()))?;
+        // One connection serves every call, and systemd refuses its second subscription.
+        match manager.call_method("Subscribe", &()).await {
+            Ok(_) => {}
+            Err(zbus::Error::MethodError(name, _, _)) if name.as_str() == ALREADY_SUBSCRIBED => {}
+            Err(error) => return Err(BusError::Refused(error.into())),
+        }
         let mut removed = manager
             .receive_signal("JobRemoved")
             .await
@@ -348,7 +353,9 @@ impl SystemdBus for DbusSystemd {
         };
         let errors = String::from_utf8_lossy(&output.stderr).trim().to_owned();
         if output.status.success() {
-            if !errors.is_empty() {
+            if errors == EMPTY_NAMESPACE {
+                tracing::info!("the journal namespace of the sync units has no file yet");
+            } else if !errors.is_empty() {
                 tracing::warn!(code = JOURNAL_UNREADABLE, reason = %errors, "journalctl reports a problem with the journal of the sync units");
             }
             return Ok(());
@@ -360,6 +367,12 @@ impl SystemdBus for DbusSystemd {
         }))
     }
 }
+
+/// What `journalctl` of systemd 252 says, with exit status 0, before the first sync unit runs: the
+/// namespace has no file. When the user may not read the namespace, it says "No journal files were
+/// opened due to insufficient permissions." and exits 1, also when the directory is empty. A
+/// follower that starts on the empty namespace reads the files that come later.
+const EMPTY_NAMESPACE: &str = "No journal files were found.";
 
 /// Logs each line that `journalctl` writes to stderr, until it ends. The lines name files and
 /// permissions, never the content of a journal entry.
