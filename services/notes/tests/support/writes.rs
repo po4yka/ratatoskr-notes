@@ -436,7 +436,7 @@ impl Writer {
     pub(crate) async fn reports(&self, operation_id: Uuid) -> Vec<Value> {
         sqlx::query_scalar(
             "select payload -> 'payload' from notes.outbox
-             where event_type = 'platform.operation.reported.v1'
+             where subject = 'evt.platform.operation.reported.v1'
                and payload -> 'payload' ->> 'operation_id' = $1
              order by position",
         )
@@ -464,7 +464,7 @@ impl Writer {
     pub(crate) async fn events_of(&self, connection_id: Uuid, event_type: &str) -> Vec<Value> {
         sqlx::query_scalar(
             "select payload -> 'payload' from notes.outbox
-             where event_type = $2
+             where subject = 'evt.' || $2
                and payload -> 'payload' ->> 'connection_id' = $1
              order by position",
         )
@@ -478,7 +478,7 @@ impl Writer {
     /// The whole outbox rows of the events `event_type`, as text.
     pub(crate) async fn outbox_text(&self, event_type: &str) -> Vec<String> {
         sqlx::query_scalar(
-            "select payload::text from notes.outbox where event_type = $1 order by position",
+            "select payload::text from notes.outbox where subject = 'evt.' || $1 order by position",
         )
         .bind(event_type)
         .fetch_all(self.channel.fixture.pool())

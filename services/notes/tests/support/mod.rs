@@ -329,10 +329,19 @@ pub(crate) async fn run_service<T>(
     steps: impl Future<Output = T>,
     api: SocketAddr,
 ) -> (T, bool) {
-    let config = NotesConfig {
-        admin: AdminConfig {
-            bind: free_address(),
-        },
+    let config = service_config(fixture, systemd, free_address(), api);
+    run_configured(&config, systemd, steps).await
+}
+
+/// The configuration of the real service on the test database, without a bus.
+pub(crate) fn service_config(
+    fixture: &TestDatabase,
+    systemd: &FakeSystemd,
+    admin: SocketAddr,
+    api: SocketAddr,
+) -> NotesConfig {
+    NotesConfig {
+        admin: AdminConfig { bind: admin },
         api: ApiConfig {
             listen_address: api,
         },
@@ -352,11 +361,19 @@ pub(crate) async fn run_service<T>(
         },
         shutdown: ShutdownConfig { grace_seconds: 5 },
         telemetry: TelemetryConfig::default(),
-    };
+    }
+}
+
+/// [`run_service`] with the configuration `config`.
+pub(crate) async fn run_configured<T>(
+    config: &NotesConfig,
+    systemd: &FakeSystemd,
+    steps: impl Future<Output = T>,
+) -> (T, bool) {
     let metrics = PrometheusBuilder::new().build_recorder().handle();
     let (stop, stopped) = oneshot::channel::<()>();
     let serve = ratatoskr_notes::serve(
-        &config,
+        config,
         metrics,
         systemd.clone(),
         systemd.credentials_root(),
@@ -407,7 +424,7 @@ pub(crate) async fn terminal_report(fixture: &TestDatabase, connection_id: Uuid)
              join notes.connections c
                on o.payload -> 'payload' ->> 'operation_id' = c.operation_id::text
              where c.connection_id = $1
-               and o.event_type = 'platform.operation.reported.v1'
+               and o.subject = 'evt.platform.operation.reported.v1'
                and o.payload -> 'payload' ->> 'status'
                    in ('succeeded', 'partially_succeeded', 'failed')
              order by o.position limit 1",

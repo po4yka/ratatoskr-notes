@@ -185,13 +185,8 @@ The write path (OBS-024). Edge publishes each write as
 the command `notes.file.write_requested.v1` (contract `notes/write-request.v1`) with the operation
 `notes.file.write`. Notes reads the commands through the durable `ratatoskr_notes_write_requests`
 on the stream `ratatoskr_commands`, with the filter `cmd.notes.file.write_requested.v1`. Edge
-creates the durable; notes only looks it up and compares its filter, its explicit acknowledgement
-and its ack wait of 30 s. When `RATATOSKR__BUS__URL` is set, `/health/ready` answers `503` until
-that check passed, and again when a later check fails. Each command runs in a task of its own,
-and a defect that panics in the write path ends only that command: a write that was committed
-before the panic goes on and the message is acknowledged; otherwise the operation fails with
-`notes.write.internal` and the message is terminated, or, when that failure cannot be recorded,
-delivered again. The consumer keeps running. When the consumer ends, for any reason,
+creates the durable; notes only looks it up and compares it. [docs/specs/bus.md](docs/specs/bus.md)
+says when a command is delivered again, what a defect in the write path does, and when
 `/health/ready` answers `503`.
 
 **Content.** A command never carries file bytes. The owner's session uploads the content first,

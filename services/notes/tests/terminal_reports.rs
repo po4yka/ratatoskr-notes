@@ -73,7 +73,7 @@ async fn terminal_reports(fixture: &TestDatabase, connection_id: Uuid) -> Vec<Va
          join notes.connections c
            on o.payload -> 'payload' ->> 'operation_id' = c.operation_id::text
          where c.connection_id = $1
-           and o.event_type = 'platform.operation.reported.v1'
+           and o.subject = 'evt.platform.operation.reported.v1'
            and o.payload -> 'payload' ->> 'status'
                in ('succeeded', 'partially_succeeded', 'failed')",
     )
@@ -359,7 +359,6 @@ async fn unreadable_operation_expires_no_login_without_its_report() {
 async fn outbox_skips_a_second_end_and_refuses_a_repeated_event_id() {
     let fixture = TestDatabase::create().await.expect("a test database");
     let operation_id = Uuid::now_v7();
-    let aggregate_id = format!("operation:{operation_id}");
     let report = |status: &str| {
         serde_json::json!({
             "payload": { "operation_id": operation_id.to_string(), "status": status },
@@ -369,8 +368,6 @@ async fn outbox_skips_a_second_end_and_refuses_a_repeated_event_id() {
     let event = |event_id: Uuid, envelope| OutboxEvent {
         event_id,
         event_type: "platform.operation.reported.v1",
-        aggregate_type: "operation",
-        aggregate_id: &aggregate_id,
         envelope,
     };
     let first_id = Uuid::now_v7();
@@ -408,6 +405,46 @@ async fn outbox_skips_a_second_end_and_refuses_a_repeated_event_id() {
         "an event id that is in the outbox is refused"
     );
 
+    fixture
+        .cleanup()
+        .await
+        .expect("the test database is dropped");
+}
+
+#[tokio::test]
+async fn an_end_stays_the_only_one_after_its_message_left_the_outbox() {
+    let fixture = TestDatabase::create().await.expect("a test database");
+    let operation_id = Uuid::now_v7();
+    let end = serde_json::json!({
+        "payload": { "operation_id": operation_id.to_string(), "status": "failed" },
+    });
+    let event = || OutboxEvent {
+        event_id: Uuid::now_v7(),
+        event_type: "platform.operation.reported.v1",
+        envelope: &end,
+    };
+
+    fixture
+        .database
+        .insert_event(&event())
+        .await
+        .expect("the first end is written");
+    // The relay deletes a message 7 days after it published it.
+    sqlx::query("delete from notes.outbox")
+        .execute(fixture.pool())
+        .await
+        .expect("the message is deleted");
+    fixture
+        .database
+        .insert_event(&event())
+        .await
+        .expect("a second end is skipped");
+    let messages: i64 = sqlx::query_scalar("select count(*) from notes.outbox")
+        .fetch_one(fixture.pool())
+        .await
+        .expect("the outbox can be read");
+
+    assert_eq!(messages, 0, "an operation ends once");
     fixture
         .cleanup()
         .await

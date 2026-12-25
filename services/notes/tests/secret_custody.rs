@@ -162,7 +162,7 @@ async fn marker_secrets_appear_nowhere_in_notes() {
     .await;
     assert_eq!(removed.status, StatusCode::NO_CONTENT, "{:?}", removed.body);
     let events: Vec<(String, serde_json::Value)> =
-        sqlx::query_as("select event_type, payload from notes.outbox")
+        sqlx::query_as("select substr(subject, 5), payload from notes.outbox")
             .fetch_all(fixture.pool())
             .await
             .expect("the outbox can be read");

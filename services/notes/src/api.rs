@@ -569,7 +569,6 @@ async fn remove_connection<B: SystemdBus>(
         tracing::error!(%error, %connection_id, "the disconnect event could not be built");
         ApiFault::Unavailable
     })?;
-    let aggregate_id = events::connection_aggregate(connection_id);
     // A connect that waits for its first scan or manifest ends with the removal, in its
     // transaction. A connect whose login runs reports its own end.
     let report: Vec<ReportRow> = ReportRow::failure(
@@ -587,8 +586,6 @@ async fn remove_connection<B: SystemdBus>(
             &OutboxEvent {
                 event_id,
                 event_type: "notes.vault.disconnected.v1",
-                aggregate_type: events::CONNECTION_AGGREGATE,
-                aggregate_id: &aggregate_id,
                 envelope: &envelope,
             },
             &operation::events_of(&report),

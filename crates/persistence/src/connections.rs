@@ -3,6 +3,7 @@
 
 use uuid::Uuid;
 
+use crate::outbox::{OutboxEvent, insert_outbox};
 use crate::{Database, PersistenceError};
 
 /// A connection to create.
@@ -188,21 +189,6 @@ type RecordRow = (
     Option<Uuid>,
 );
 
-/// One event for the outbox.
-#[derive(Debug, Clone, Copy)]
-pub struct OutboxEvent<'a> {
-    /// The envelope's event id.
-    pub event_id: Uuid,
-    /// The envelope's event type, for example `notes.vault.disconnected.v1`.
-    pub event_type: &'a str,
-    /// The kind of the aggregate, for example `notes_connection`.
-    pub aggregate_type: &'a str,
-    /// The envelope's aggregate reference, for example `notes_connection:<uuid>`.
-    pub aggregate_id: &'a str,
-    /// The whole envelope.
-    pub envelope: &'a serde_json::Value,
-}
-
 impl Database {
     /// The connection with this id if this owner holds it, and it is not removed and did not fail.
     ///
@@ -314,48 +300,6 @@ impl Database {
             .map_err(PersistenceError::Query)?;
         Ok(true)
     }
-}
-
-/// Write `event` to the outbox in `transaction`. A second terminal report of one operation is not
-/// written: the index `outbox_one_terminal_report` keeps the first end, and the skip is logged with
-/// the operation id. Any other conflict, for example an event id that is in the outbox, is an
-/// error.
-pub(crate) async fn insert_outbox(
-    transaction: &mut sqlx::Transaction<'static, sqlx::Postgres>,
-    event: &OutboxEvent<'_>,
-) -> Result<(), PersistenceError> {
-    // The target and its predicate are those of `outbox_one_terminal_report` in `schema.sql`.
-    let written = sqlx::query(
-        "insert into notes.outbox
-             (event_id, event_type, aggregate_type, aggregate_id, payload, created_at)
-         values ($1, $2, $3, $4, $5, now())
-         on conflict ((payload -> 'payload' ->> 'operation_id'))
-             where event_type = 'platform.operation.reported.v1'
-               and payload -> 'payload' ->> 'status'
-                   in ('succeeded', 'partially_succeeded', 'failed')
-         do nothing",
-    )
-    .bind(event.event_id)
-    .bind(event.event_type)
-    .bind(event.aggregate_type)
-    .bind(event.aggregate_id)
-    .bind(event.envelope)
-    .execute(&mut **transaction)
-    .await
-    .map_err(PersistenceError::Query)?;
-    if written.rows_affected() == 0 {
-        let operation_id = event
-            .envelope
-            .pointer("/payload/operation_id")
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or_default();
-        tracing::info!(
-            operation_id,
-            event_type = event.event_type,
-            "a second end of an operation is not written; its first end stays"
-        );
-    }
-    Ok(())
 }
 
 impl Database {

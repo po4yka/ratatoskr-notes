@@ -438,42 +438,67 @@ create index conflicts_unannounced_idx on notes.conflicts (conflict_id)
     where not announced and state = 'open';
 
 -- ---------------------------------------------------------------------------------------------
--- outbox: events Notes owes the bus, written in the same transaction as their cause
+-- outbox: messages Notes owes the bus, written in the same transaction as their cause
 -- ---------------------------------------------------------------------------------------------
 
+-- The outbox of `ratatoskr-service-runtime`: its `crates/service-runtime/sql/messaging.sql` with the
+-- schema `notes`, and one constraint of this service. The relay deletes a message 7 days after it
+-- was published. The crate's `inbox` is not here: the idempotency key of a write makes a repeated
+-- command a repeat.
 create table notes.outbox (
-    event_id       uuid        primary key,
+    -- The envelope's event id, which goes out as `Nats-Msg-Id`.
+    message_id       uuid        primary key,
     -- The order in which the relay publishes. The events of one connection take this number under
     -- the lock of the connection row, so it follows their `connection_sequence`.
-    position       bigint      generated always as identity,
-    event_type     text        not null,
-    aggregate_type text        not null,
-    -- An entity reference, for example `notes_connection:<uuid>`.
-    aggregate_id   text        not null,
+    position         bigint      generated always as identity,
+    subject          text        not null,
     -- The whole event envelope. It carries ids, the channel and the display name, never a secret
     -- and never file content.
-    payload        jsonb       not null,
-    created_at     timestamptz not null,
-    published_at   timestamptz,
+    payload          jsonb       not null,
+    enqueued_at      timestamptz not null default clock_timestamp(),
+    attempt_count    integer     not null default 0,
+    next_attempt_at  timestamptz not null default clock_timestamp(),
+    claimed_by       uuid,
+    claimed_until    timestamptz,
+    published_at     timestamptz,
+    stream_sequence  bigint,
+    last_error       text,
+    undeliverable_at timestamptz,
 
-    -- A CLOSED list: a type that Notes does not produce yet cannot be inserted.
-    constraint outbox_event_type_is_known
-        check (event_type in ('notes.vault.connected.v1', 'notes.vault.disconnected.v1',
-                              'notes.file.changed.v1', 'notes.conflict.raised.v1',
-                              'notes.conflict.resolved.v1', 'platform.operation.reported.v1')),
-    constraint outbox_aggregate_type_is_bounded
-        check (length(aggregate_type) between 1 and 64)
+    constraint outbox_subject_is_a_message_subject
+        check (subject ~ '^(cmd|evt)(\.[a-z][a-z0-9_-]*){2,}\.v[1-9][0-9]*$'),
+    constraint outbox_payload_is_an_object
+        check (jsonb_typeof(payload) = 'object'),
+    constraint outbox_attempt_count_is_not_negative
+        check (attempt_count >= 0),
+    constraint outbox_claim_is_whole
+        check ((claimed_by is null) = (claimed_until is null)),
+    constraint outbox_last_error_is_a_class
+        check (last_error ~ '^[a-z][a-z0-9_]{0,63}$'),
+    constraint outbox_has_one_final_state
+        check (published_at is null or undeliverable_at is null),
+    -- A CLOSED list: a subject that Notes does not publish cannot be inserted.
+    constraint outbox_subject_is_known
+        check (subject in ('evt.notes.vault.connected.v1', 'evt.notes.vault.disconnected.v1',
+                           'evt.notes.file.changed.v1', 'evt.notes.conflict.raised.v1',
+                           'evt.notes.conflict.resolved.v1',
+                           'evt.platform.operation.reported.v1'))
 );
 
 comment on table notes.outbox is
     'Transactional outbox. The relay to JetStream under the NOTES identity reads it.';
 
-create index outbox_unpublished_idx on notes.outbox (position) where published_at is null;
+create index outbox_unpublished_idx on notes.outbox (position)
+    where published_at is null and undeliverable_at is null;
 
--- One end per connect operation: at most one terminal report (`succeeded`, `partially_succeeded`
--- or `failed`) of an operation is in the outbox. A second end, for example a connect that finds
--- its connection already `login_expired`, is not written (workspace design D10).
-create unique index outbox_one_terminal_report
-    on notes.outbox ((payload -> 'payload' ->> 'operation_id'))
-    where event_type = 'platform.operation.reported.v1'
-      and payload -> 'payload' ->> 'status' in ('succeeded', 'partially_succeeded', 'failed');
+-- One end per operation: a row for each operation whose terminal report (`succeeded`,
+-- `partially_succeeded` or `failed`) was written, in the transaction of that report. A second end,
+-- for example a connect that finds its connection already `login_expired`, is not written (workspace
+-- design D10). The row outlives the message, which the relay deletes.
+create table notes.ended_operations (
+    operation_id uuid        primary key,
+    ended_at     timestamptz not null
+);
+
+comment on table notes.ended_operations is
+    'The operations whose end is reported. An operation ends once.';

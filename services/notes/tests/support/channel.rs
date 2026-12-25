@@ -122,7 +122,7 @@ impl Channel {
     pub(crate) async fn events(&self, connection_id: Uuid) -> i64 {
         sqlx::query_scalar(
             "select count(*) from notes.outbox
-             where event_type = 'notes.file.changed.v1'
+             where subject = 'evt.notes.file.changed.v1'
                and payload -> 'payload' ->> 'connection_id' = $1",
         )
         .bind(connection_id.to_string())
@@ -334,7 +334,7 @@ impl Channel {
     pub(crate) async fn changes(&self, connection_id: Uuid) -> Vec<Value> {
         sqlx::query_scalar(
             "select payload -> 'payload' from notes.outbox
-             where event_type = 'notes.file.changed.v1'
+             where subject = 'evt.notes.file.changed.v1'
                and payload -> 'payload' ->> 'connection_id' = $1
              order by position",
         )
@@ -364,7 +364,7 @@ impl Channel {
     pub(crate) async fn connected_events(&self, connection_id: Uuid) -> i64 {
         sqlx::query_scalar(
             "select count(*) from notes.outbox
-             where event_type = 'notes.vault.connected.v1'
+             where subject = 'evt.notes.vault.connected.v1'
                and payload -> 'payload' ->> 'connection_id' = $1",
         )
         .bind(connection_id.to_string())

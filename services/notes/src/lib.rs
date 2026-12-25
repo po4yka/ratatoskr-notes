@@ -14,6 +14,7 @@
 pub mod admin;
 pub mod api;
 pub mod blobs;
+pub mod bus;
 pub mod channel;
 pub mod config;
 pub mod events;
@@ -21,7 +22,6 @@ pub mod files;
 mod login;
 pub mod manifest;
 pub mod operation;
-pub mod outbox;
 mod property;
 pub mod secrets;
 mod supervisor;
@@ -40,7 +40,9 @@ use std::sync::Arc;
 use axum::Router;
 use metrics_exporter_prometheus::{PrometheusBuilder, PrometheusHandle};
 use ratatoskr_notes_persistence::Database;
+use ratatoskr_service_runtime::{Component, Readiness, Supervisor, connect_when_up};
 use tokio::net::TcpListener;
+use tokio_util::sync::CancellationToken;
 use tracing_subscriber::EnvFilter;
 use tracing_subscriber::layer::SubscriberExt as _;
 use tracing_subscriber::util::SubscriberInitExt as _;
@@ -48,11 +50,12 @@ use tracing_subscriber::util::SubscriberInitExt as _;
 use crate::admin::{RuntimeState, admin_router};
 use crate::api::{ApiState, DEFAULT_CREDENTIALS_DIR, domain_router};
 use crate::blobs::BlobStore;
+use crate::bus::BusSettings;
 use crate::config::{LogFormat, NotesConfig, TelemetryConfig};
 use crate::files::FileRecorder;
-use crate::outbox::{BusSettings, OutboxRelay};
+use crate::sync_write::SyncWriter;
 use crate::systemd::{DbusSystemd, SystemdBus};
-use crate::writes::{WriteConsumer, Writes};
+use crate::writes::{WriteCommands, Writes, write_consumer};
 
 /// The whole process lifecycle.
 ///
@@ -63,10 +66,11 @@ use crate::writes::{WriteConsumer, Writes};
 /// 5. Bind the operator and the domain listeners; on failure exit 1.
 /// 6. Fail each `sync` login that a stop of the previous process interrupted, and start the sync
 ///    unit of each `sync` connection whose login finished, before the listeners accept a request.
-/// 7. Start the outbox relay and the consumer of the write commands when `RATATOSKR__BUS__URL` is
-///    set. Readiness then needs the durable of the write commands.
-/// 8. Serve until SIGTERM or SIGINT. Then, within the grace window, let in-flight requests finish,
-///    and fail each connect whose login still runs. Then stop the relay and the consumer.
+/// 7. Serve. When `RATATOSKR__BUS__URL` is set, connect the bus, also when it is down at the start,
+///    and then run the outbox relay and the consumer of the write commands. Readiness needs them.
+/// 8. After SIGTERM or SIGINT, within the grace window, let in-flight requests finish, and fail
+///    each connect whose login still runs. Then let the relay, the consumer and the sync writer
+///    finish their unit of work, within the same time again; on failure exit 1.
 pub async fn run() -> ExitCode {
     let config = match config::load() {
         Ok(config) => config,
@@ -174,7 +178,8 @@ pub async fn serve<B: SystemdBus>(
         .await
         .map_err(|error| format!("the notes schema could not be applied: {error}"))?;
 
-    let runtime = Arc::new(RuntimeState::new(database.clone()));
+    let readiness = Readiness::new();
+    let runtime = Arc::new(RuntimeState::new(database.clone(), readiness.clone()));
     let admin = bind(config.admin.bind, "operator").await?;
     let api = bind(config.api.listen_address, "domain").await?;
 
@@ -189,34 +194,29 @@ pub async fn serve<B: SystemdBus>(
         Err(error) => tracing::error!(%error, "the unannounced conflicts could not be announced"),
     }
 
-    // The relay publishes what the outbox holds, also the events of an earlier process.
-    let relay_stop = tokio_util::sync::CancellationToken::new();
-    let relay = config.bus.url.as_ref().map(|url| {
+    let mut tasks = Supervisor::new(readiness.clone(), CancellationToken::new());
+    // The writes of the `sync` connections go into their working trees.
+    let sync_writer = SyncWriter::new(
+        FileRecorder::new(database.clone(), blobs.clone())
+            .with_max_file_bytes(config.files.max_file_bytes),
+        crate::systemd::TREES_ROOT,
+    );
+    tasks.spawn("sync_writer", move |attempt| {
+        let sync_writer = sync_writer.clone();
+        async move {
+            attempt.component.ready();
+            sync_writer.run(attempt.shutdown).await;
+            Ok(())
+        }
+    });
+    // Registered before the listeners answer, so that the service is not ready without its bus.
+    let bus = config.bus.url.as_ref().map(|url| {
         let settings = BusSettings {
             url: url.clone(),
             nkey_seed_path: config.bus.nkey_seed_path.clone(),
         };
-        // Readiness needs the durable of the write commands from now on.
-        let consumer = WriteConsumer::new(settings.clone(), Arc::clone(&runtime), writes.clone());
-        let relay = OutboxRelay::new(database.clone(), settings);
-        (
-            tokio::spawn(relay.run(relay_stop.clone())),
-            tokio::spawn(consumer.run(relay_stop.clone())),
-        )
+        (settings, readiness.component("bus"))
     });
-    if relay.is_none() {
-        tracing::warn!("RATATOSKR__BUS__URL is not set; the events stay in the outbox");
-    }
-
-    // The writes of the `sync` connections go into their working trees.
-    let sync_writer = tokio::spawn(
-        crate::sync_write::SyncWriter::new(
-            FileRecorder::new(database.clone(), blobs.clone())
-                .with_max_file_bytes(config.files.max_file_bytes),
-            crate::systemd::TREES_ROOT,
-        )
-        .run(relay_stop.clone()),
-    );
 
     let state = ApiState::new(database.clone(), systemd)
         .with_blobs(blobs)
@@ -245,7 +245,7 @@ pub async fn serve<B: SystemdBus>(
         "startup complete"
     );
 
-    shutdown.await;
+    let served = work_until(shutdown, bus, &mut tasks, &database, writes).await;
     runtime.mark_stopping();
     tracing::info!("stop signal received; draining");
     let _ = stop_sender.send(true);
@@ -259,14 +259,47 @@ pub async fn serve<B: SystemdBus>(
     })
     .await
     .is_ok();
-    relay_stop.cancel();
-    let _ = sync_writer.await;
-    if let Some((relay, consumer)) = relay {
-        let _ = relay.await;
-        let _ = consumer.await;
-    }
+    // A message or a write that is in process at the stop ends first. What is aborted at the end of
+    // the window runs again after the next start.
+    let finished = tasks.drain(grace).await;
     tracing::info!(graceful = drained, "the process stopped");
     database.close().await;
+    served?;
+    finished.map_err(|error| error.to_string())
+}
+
+/// Run the bus tasks in `tasks` until `shutdown` completes. The relay, which also publishes the
+/// events of an earlier process, and the consumer of the write commands start when the bus is
+/// connected for the first time.
+async fn work_until(
+    shutdown: impl Future<Output = ()> + Send,
+    bus: Option<(BusSettings, Component)>,
+    tasks: &mut Supervisor,
+    database: &Database,
+    writes: Writes,
+) -> Result<(), String> {
+    let Some((settings, connection)) = bus else {
+        tracing::warn!("RATATOSKR__BUS__URL is not set; the events stay in the outbox");
+        shutdown.await;
+        return Ok(());
+    };
+    tokio::pin!(shutdown);
+    // The end of the wait drops the connect, so nothing cancels this token.
+    let never = CancellationToken::new();
+    let client = tokio::select! {
+        () = &mut shutdown => return Ok(()),
+        client = connect_when_up(&connection, &never, || {
+            Box::pin(bus::connect(&settings))
+        }) => client,
+    };
+    let Some(client) = client else {
+        return Ok(());
+    };
+    let relay = bus::relay(database, client.clone())
+        .map_err(|error| format!("the outbox relay could not start: {error}"))?;
+    tasks.spawn_relay(relay);
+    tasks.spawn_consumer(client, write_consumer(), WriteCommands::new(writes));
+    shutdown.await;
     Ok(())
 }
 

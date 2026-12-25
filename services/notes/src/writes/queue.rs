@@ -202,13 +202,10 @@ impl Locked<'_> {
             },
         )?;
         let envelope = serde_json::to_value(envelope).map_err(|_| EnvelopeBuildError::SERIALIZE)?;
-        let aggregate_id = conflict::conflict_aggregate(conflict_id);
         self.transaction
             .write_event(&OutboxEvent {
                 event_id,
                 event_type: RESOLVED,
-                aggregate_type: conflict::CONFLICT_AGGREGATE,
-                aggregate_id: &aggregate_id,
                 envelope: &envelope,
             })
             .await?;

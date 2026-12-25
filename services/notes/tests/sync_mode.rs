@@ -49,7 +49,7 @@ async fn terminal(fixture: &TestDatabase, operation_id: Uuid) -> Value {
     loop {
         let found: Option<Value> = sqlx::query_scalar(
             "select payload -> 'payload' from notes.outbox
-             where event_type = 'platform.operation.reported.v1'
+             where subject = 'evt.platform.operation.reported.v1'
                and payload -> 'payload' ->> 'operation_id' = $1
                and payload -> 'payload' ->> 'status' in ('succeeded', 'failed')
              order by position limit 1",

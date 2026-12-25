@@ -10,29 +10,28 @@ use axum::response::IntoResponse;
 use axum::routing::get;
 use metrics_exporter_prometheus::PrometheusHandle;
 use ratatoskr_notes_persistence::Database;
+use ratatoskr_service_runtime::{ComponentState, Readiness};
 
 /// The facts that readiness is computed from.
 #[derive(Debug)]
 pub struct RuntimeState {
     database: Database,
+    /// The supervised tasks and the first connection to the bus.
+    tasks: Readiness,
     started: AtomicBool,
     stopping: AtomicBool,
-    /// Readiness needs the durable of the write commands (OBS-024): a bus is configured.
-    write_durable_required: AtomicBool,
-    /// The last verification of that durable passed.
-    write_durable_verified: AtomicBool,
 }
 
 impl RuntimeState {
-    /// A state that is not ready until [`RuntimeState::mark_started`].
+    /// A state that is not ready until [`RuntimeState::mark_started`], and then only while every
+    /// component of `tasks` is ready.
     #[must_use]
-    pub const fn new(database: Database) -> Self {
+    pub const fn new(database: Database, tasks: Readiness) -> Self {
         Self {
             database,
+            tasks,
             started: AtomicBool::new(false),
             stopping: AtomicBool::new(false),
-            write_durable_required: AtomicBool::new(false),
-            write_durable_verified: AtomicBool::new(false),
         }
     }
 
@@ -44,17 +43,6 @@ impl RuntimeState {
     /// A stop signal arrived; readiness answers 503 from now on.
     pub fn mark_stopping(&self) {
         self.stopping.store(true, Ordering::SeqCst);
-    }
-
-    /// Readiness answers 503 until the durable of the write commands is verified.
-    pub(crate) fn require_write_durable(&self) {
-        self.write_durable_required.store(true, Ordering::SeqCst);
-    }
-
-    /// Record the result of the last verification of the durable of the write commands.
-    pub(crate) fn set_write_durable_verified(&self, verified: bool) {
-        self.write_durable_verified
-            .store(verified, Ordering::SeqCst);
     }
 }
 
@@ -78,26 +66,44 @@ async fn live() -> StatusCode {
     StatusCode::OK
 }
 
-/// 200 only after startup completed, before the stop signal, while the durable of the write
-/// commands passed its last verification when a bus is configured, and while the database answers.
-async fn ready(State(state): State<AdminState>) -> StatusCode {
+/// 200 only after startup completed, before the stop signal, while every supervised task is ready and
+/// while the database answers. The body of a 503 names each component that is down, with its fixed
+/// reason, one on each line.
+async fn ready(State(state): State<AdminState>) -> (StatusCode, String) {
     let runtime = &state.runtime;
-    if !runtime.started.load(Ordering::SeqCst) || runtime.stopping.load(Ordering::SeqCst) {
-        return StatusCode::SERVICE_UNAVAILABLE;
-    }
-    if runtime.write_durable_required.load(Ordering::SeqCst)
-        && !runtime.write_durable_verified.load(Ordering::SeqCst)
+    if runtime.started.load(Ordering::SeqCst)
+        && !runtime.stopping.load(Ordering::SeqCst)
+        && runtime.tasks.is_ready()
+        && runtime.database.ping().await.is_ok()
     {
-        return StatusCode::SERVICE_UNAVAILABLE;
+        return (StatusCode::OK, String::new());
     }
-    match runtime.database.ping().await {
-        Ok(()) => StatusCode::OK,
-        Err(_) => StatusCode::SERVICE_UNAVAILABLE,
+    let mut down = String::new();
+    for (name, component) in runtime.tasks.components() {
+        if let ComponentState::Down(reason) = component {
+            down.push_str(&name);
+            down.push_str(": ");
+            down.push_str(reason);
+            down.push('\n');
+        }
     }
+    (StatusCode::SERVICE_UNAVAILABLE, down)
 }
 
+/// The recorded metrics, and the outbox messages that will never be published.
 async fn render_metrics(State(state): State<AdminState>) -> impl IntoResponse {
-    state.metrics.render()
+    let mut output = state.metrics.render();
+    match state.runtime.database.undeliverable_events().await {
+        Ok(count) => {
+            output.push_str("# TYPE ratatoskr_notes_outbox_undeliverable gauge\n");
+            output.push_str("ratatoskr_notes_outbox_undeliverable ");
+            output.push_str(&count.to_string());
+            output.push('\n');
+        }
+        // No line is better than a wrong number.
+        Err(error) => tracing::warn!(%error, "the outbox could not be counted"),
+    }
+    output
 }
 
 async fn version() -> &'static str {

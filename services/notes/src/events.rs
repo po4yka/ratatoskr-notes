@@ -15,10 +15,10 @@ use uuid::Uuid;
 pub const PRODUCER: &str = "ratatoskr-notes";
 
 /// The aggregate kind of `notes.file.changed.v1`.
-pub const FILE_AGGREGATE: &str = "notes_file";
+const FILE_AGGREGATE: &str = "notes_file";
 
 /// The aggregate kind of the two vault events.
-pub const CONNECTION_AGGREGATE: &str = "notes_connection";
+const CONNECTION_AGGREGATE: &str = "notes_connection";
 
 /// An envelope could not be built from the stored values. The message names the field, never a
 /// value.

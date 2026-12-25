@@ -86,7 +86,7 @@ async fn connect(router: &Router, body: &Value, operation_id: Option<Uuid>) -> (
 async fn reports(fixture: &TestDatabase, operation_id: Uuid) -> Vec<Value> {
     sqlx::query_scalar(
         "select payload from notes.outbox
-         where event_type = 'platform.operation.reported.v1'
+         where subject = 'evt.platform.operation.reported.v1'
            and payload -> 'payload' ->> 'operation_id' = $1
          order by position",
     )
@@ -142,11 +142,13 @@ fn phases(reports: &[Value]) -> Vec<(String, String)> {
 }
 
 async fn events_of(fixture: &TestDatabase, event_type: &str) -> Vec<Value> {
-    sqlx::query_scalar("select payload from notes.outbox where event_type = $1 order by position")
-        .bind(event_type)
-        .fetch_all(fixture.pool())
-        .await
-        .expect("the outbox can be read")
+    sqlx::query_scalar(
+        "select payload from notes.outbox where subject = 'evt.' || $1 order by position",
+    )
+    .bind(event_type)
+    .fetch_all(fixture.pool())
+    .await
+    .expect("the outbox can be read")
 }
 
 async fn state_of(fixture: &TestDatabase, connection_id: &str) -> String {

@@ -8,7 +8,7 @@
 use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
-use crate::connections::OutboxEvent;
+use crate::outbox::OutboxEvent;
 use crate::{Database, PersistenceError};
 
 /// The connection whose files a [`FileTransaction`] changes.
@@ -462,7 +462,7 @@ impl FileTransaction {
     ///
     /// [`PersistenceError::Query`] when the statement fails.
     pub async fn write_event(&mut self, event: &OutboxEvent<'_>) -> Result<(), PersistenceError> {
-        crate::connections::insert_outbox(&mut self.transaction, event).await
+        crate::outbox::insert_outbox(&mut self.transaction, event).await
     }
 
     /// Commit every change.

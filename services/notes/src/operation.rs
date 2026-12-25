@@ -138,10 +138,9 @@ pub fn report_envelope(
 /// Platform's stale-operation reaper ends an operation whose report is lost.
 pub async fn report(database: &Database, owner_id: Uuid, operation_id: Uuid, report: Report) {
     let event_id = Uuid::now_v7();
-    let aggregate_id = operation_aggregate(operation_id);
     let written = match outbox_value(report_envelope(event_id, owner_id, operation_id, report)) {
         Ok(envelope) => database
-            .insert_event(&report_event(event_id, &aggregate_id, &envelope))
+            .insert_event(&report_event(event_id, &envelope))
             .await
             .map_err(|error| error.to_string()),
         Err(error) => Err(error.to_string()),
@@ -168,7 +167,6 @@ pub(crate) fn operation_aggregate(operation_id: Uuid) -> String {
 #[derive(Debug, Clone)]
 pub(crate) struct ReportRow {
     event_id: Uuid,
-    aggregate_id: String,
     envelope: serde_json::Value,
 }
 
@@ -182,7 +180,6 @@ impl ReportRow {
         let event_id = Uuid::now_v7();
         Ok(Self {
             event_id,
-            aggregate_id: operation_aggregate(operation_id),
             envelope: outbox_value(report_envelope(event_id, owner_id, operation_id, report))?,
         })
     }
@@ -210,7 +207,7 @@ impl ReportRow {
 
     /// The outbox event of the row.
     pub(crate) fn event(&self) -> OutboxEvent<'_> {
-        report_event(self.event_id, &self.aggregate_id, &self.envelope)
+        report_event(self.event_id, &self.envelope)
     }
 }
 
@@ -220,16 +217,10 @@ pub(crate) fn events_of(rows: &[ReportRow]) -> Vec<OutboxEvent<'_>> {
 }
 
 /// The outbox row of a report.
-pub(crate) fn report_event<'a>(
-    event_id: Uuid,
-    aggregate_id: &'a str,
-    envelope: &'a serde_json::Value,
-) -> OutboxEvent<'a> {
+pub(crate) fn report_event(event_id: Uuid, envelope: &serde_json::Value) -> OutboxEvent<'_> {
     OutboxEvent {
         event_id,
         event_type: REPORTED,
-        aggregate_type: OPERATION_AGGREGATE,
-        aggregate_id,
         envelope,
     }
 }
@@ -291,8 +282,6 @@ impl Completion {
             tracing::error!(connection_id = %self.connection_id, "the events of an active connection could not be built");
             return;
         };
-        let aggregate_id = events::connection_aggregate(self.connection_id);
-        let operation = operation_aggregate(self.operation_id);
         let activated = database
             .activate_connection(
                 self.connection_id,
@@ -300,11 +289,9 @@ impl Completion {
                     OutboxEvent {
                         event_id: connected_id,
                         event_type: "notes.vault.connected.v1",
-                        aggregate_type: events::CONNECTION_AGGREGATE,
-                        aggregate_id: &aggregate_id,
                         envelope: &connected,
                     },
-                    report_event(report_id, &operation, &reported),
+                    report_event(report_id, &reported),
                 ],
             )
             .await;
@@ -349,19 +336,15 @@ impl Completion {
         if !transaction.activate().await? {
             return Ok(false);
         }
-        let aggregate_id = events::connection_aggregate(self.connection_id);
-        let operation = operation_aggregate(self.operation_id);
         transaction
             .write_event(&OutboxEvent {
                 event_id: connected_id,
                 event_type: "notes.vault.connected.v1",
-                aggregate_type: events::CONNECTION_AGGREGATE,
-                aggregate_id: &aggregate_id,
                 envelope: &connected,
             })
             .await?;
         transaction
-            .write_event(&report_event(report_id, &operation, &reported))
+            .write_event(&report_event(report_id, &reported))
             .await?;
         Ok(true)
     }
