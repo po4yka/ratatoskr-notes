@@ -10,10 +10,8 @@
 //! one revision: the watcher copies the bytes into the blob root and sends
 //! [`TreeChange::Revision`]. A state that already became a revision does not become one again.
 //!
-//! The watcher reads regular files only, and never through a symbolic link or outside the tree: on
-//! Linux it opens each file and each directory with `openat2` and
-//! `RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS` from the root of the tree, and elsewhere it opens each
-//! component with `O_NOFOLLOW`. The state of a file is the `fstat` of the open file, and the bytes
+//! The watcher reads regular files only, and never through a symbolic link or outside the tree: it
+//! opens each component of a path with `O_NOFOLLOW`, from the root of the tree. The state of a file is the `fstat` of the open file, and the bytes
 //! of a revision come from the same open file. The watcher opens the root of the tree once, at its
 //! start, without following a link, and keeps it open. Every read starts from that root, not from
 //! the path of the tree. So a link in the tree, or in place of the tree, never makes a revision of a
@@ -471,32 +469,11 @@ pub(crate) mod beneath {
         Ok(rustix::fs::openat(&parent, name, DIRECTORY, Mode::empty())?)
     }
 
-    /// Open `path`, relative to `root`, with `flags`. The empty path is the root.
-    #[cfg(target_os = "linux")]
-    pub(super) fn open(
-        root: BorrowedFd<'_>,
-        path: &Path,
-        flags: OFlags,
-    ) -> std::io::Result<OwnedFd> {
-        use rustix::fs::ResolveFlags;
-
-        let path = if path.as_os_str().is_empty() {
-            Path::new(".")
-        } else {
-            path
-        };
-        Ok(rustix::fs::openat2(
-            root,
-            path,
-            flags | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-            Mode::empty(),
-            ResolveFlags::BENEATH | ResolveFlags::NO_SYMLINKS,
-        )?)
-    }
-
     /// Open `path`, relative to `root`, with `flags`, one component at a time, each with
     /// `O_NOFOLLOW`. The empty path is the root.
-    #[cfg(not(target_os = "linux"))]
+    ///
+    /// `openat2` with `RESOLVE_BENEATH` would do this in one call, but `RestrictSUIDSGID=yes` of the
+    /// service unit answers it with `ENOSYS`: a seccomp filter cannot read its argument structure.
     pub(super) fn open(
         root: BorrowedFd<'_>,
         path: &Path,
