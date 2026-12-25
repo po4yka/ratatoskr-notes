@@ -14,4 +14,10 @@ path when its key becomes free. [`bus`](bus.md) says how an event reaches the bu
 - `.obsidian` and `.trash` match by path key, as the excluded folders of the owner do: `.Obsidian/` and `.TRASH/`
   are excluded too.
 
-Tests: `services/notes/tests/file_events.rs`, `crates/notes-index/tests/paths.rs`.
+## Notes without an index
+
+- A Markdown note over 1 MiB is recorded, and its event is published, but it has no index: the read routes answer
+  `null`, and its links make no backlinks.
+- A rename does not rewrite the links in such a note, because the rewrite needs the same parse.
+
+Tests: `services/notes/tests/file_events.rs`, `services/notes/tests/link_rewrite_atomic.rs`, `crates/notes-index/tests/paths.rs`.
