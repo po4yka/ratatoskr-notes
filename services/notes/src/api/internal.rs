@@ -14,7 +14,8 @@
 //! `400` `notes.request.invalid`.
 //!
 //! The answer is `{"files": [...]}`, in the order of the paths. Each file has `path`, `revision`
-//! (the notes-owned `BlobRef` of its current revision), `frontmatter` (an object, or `null`),
+//! (the notes-owned `BlobRef` of its current revision), `frontmatter` (an object, or `null`; of a
+//! note whose frontmatter cannot be read it is `{"publish": false}`, so that no site shows it),
 //! `tags`, `headings` (`level`, `heading`), `blocks`, `links` and `embeds`. Each link and embed has
 //! `link`, `display_text`, `form` (`wiki` or `markdown`) and `target`: the vault path that the notes
 //! resolver finds for it, or `null` when it is unresolved. The resolution is the one of the read
@@ -84,11 +85,20 @@ pub(super) async fn list_indexed_files<B: SystemdBus>(
 
 /// One file of the answer.
 fn file_view(vault: &Vault, row: &IndexedRow) -> Value {
-    let index: NoteIndex = row
+    // A Markdown note without an index is not UTF-8, or its index failed: its frontmatter is not
+    // read either.
+    let mut index: NoteIndex = row
         .note_index
         .clone()
         .and_then(|value| serde_json::from_value(value).ok())
-        .unwrap_or_default();
+        .unwrap_or_else(|| NoteIndex {
+            frontmatter_invalid: row.media_type == "text/markdown",
+            ..NoteIndex::default()
+        });
+    if index.frontmatter_invalid {
+        // The note may say `publish: false`, so it must not become public.
+        index.frontmatter = json!({ "publish": false }).as_object().cloned();
+    }
     let links = |links: &[Link]| -> Vec<Value> {
         links
             .iter()

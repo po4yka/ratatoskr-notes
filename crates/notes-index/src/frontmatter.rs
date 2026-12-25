@@ -1,10 +1,11 @@
 //! The frontmatter of a note: the YAML block between two `---` lines at the start.
 
 use serde_json::{Map, Number, Value};
-use yaml_rust2::{Yaml, YamlLoader};
+use yaml_rust2::Yaml;
 
 use crate::index::{FrontmatterLink, NoteIndex};
 use crate::text::{nfc, tag_body_is_valid, wikilink_display};
+use crate::yaml;
 
 /// The frontmatter key whose values are tags.
 const TAGS_KEY: &str = "tags";
@@ -31,6 +32,23 @@ pub(crate) fn split(text: &str) -> (Option<&str>, usize) {
     (None, 0)
 }
 
+/// Whether `text`, in which [`split`] finds no frontmatter, starts with a block that a more lenient
+/// reader takes for one: with a byte order mark, with white space after a `---`, or with `...` as
+/// its end. `ratatoskr-sites` cuts such a block off the page.
+pub(crate) fn looks_like_one(text: &str) -> bool {
+    starts_one(text)
+        && text
+            .lines()
+            .skip(1)
+            .any(|line| matches!(line.trim_end(), "---" | "..."))
+}
+
+/// Whether a lenient reader takes the first line of `text` for the start of a frontmatter.
+pub(crate) fn starts_one(text: &str) -> bool {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    text.lines().next().map(str::trim_end) == Some("---")
+}
+
 /// The offset after the line that starts at `start`, with its newline. `None` at the end.
 fn line_end(text: &str, start: usize) -> Option<usize> {
     let rest = text.get(start..)?;
@@ -45,13 +63,16 @@ fn trim_newline(line: &str) -> &str {
 }
 
 /// Read the frontmatter `yaml` into `index`: the properties, the tags of the key `tags`, the
-/// aliases and the links in the values. A frontmatter that is not a YAML mapping gives nothing.
+/// aliases and the links in the values. One that is not a YAML mapping within the limits of
+/// [`yaml::load`] is invalid and gives nothing else.
 pub(crate) fn read(yaml: &str, index: &mut NoteIndex) {
-    let Ok(documents) = YamlLoader::load_from_str(yaml) else {
-        return;
-    };
-    let Some(Yaml::Hash(hash)) = documents.into_iter().next() else {
-        return;
+    let hash = match yaml::load(yaml) {
+        Ok(None) => return,
+        Ok(Some(Yaml::Hash(hash))) => hash,
+        Ok(Some(_)) | Err(yaml::Unreadable) => {
+            index.frontmatter_invalid = true;
+            return;
+        }
     };
     let mut properties = Map::new();
     for (key, value) in &hash {
