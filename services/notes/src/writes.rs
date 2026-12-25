@@ -28,7 +28,7 @@ use report::{ReportRow, Step};
 use request::Request;
 
 pub(crate) use conflict::MAX_SIDE_BYTES;
-pub use consumer::{COMMAND_STREAM, DurableError, WRITE_DURABLE, WRITE_FILTER, WriteConsumer};
+pub use consumer::{COMMAND_STREAM, WRITE_DURABLE, WRITE_FILTER, WriteCommands, write_consumer};
 pub(crate) use defect::Defect;
 pub use mode::{ModeChange, RECONFIGURE_FAILED, WRITE_MODE_OPERATION_KIND};
 
@@ -811,13 +811,10 @@ impl Writes {
             serde_json::to_value(envelope).map_err(|_| EnvelopeBuildError::SERIALIZE)
         })
         .map_err(|_| WriteError("the conflict event"))?;
-        let aggregate_id = conflict::conflict_aggregate(conflict_id);
         transaction
             .write_event(&OutboxEvent {
                 event_id,
                 event_type: RAISED,
-                aggregate_type: conflict::CONFLICT_AGGREGATE,
-                aggregate_id: &aggregate_id,
                 envelope: &envelope,
             })
             .await?;

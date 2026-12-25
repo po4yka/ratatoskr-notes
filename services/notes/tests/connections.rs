@@ -179,7 +179,7 @@ async fn disconnect_removes_unit_tree_state_and_secrets() {
     assert_eq!(secrets_of(&fixture, id).await, 0, "the ciphertext is gone");
 
     let events: Vec<(String, serde_json::Value)> =
-        sqlx::query_as("select event_type, payload from notes.outbox where aggregate_id = $1")
+        sqlx::query_as("select substr(subject, 5), payload from notes.outbox where payload ->> 'aggregate_id' = $1")
             .bind(format!("notes_connection:{id}"))
             .fetch_all(fixture.pool())
             .await

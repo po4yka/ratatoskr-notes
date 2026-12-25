@@ -20,13 +20,14 @@ use futures_util::StreamExt as _;
 use ratatoskr_event_envelope::EventEnvelope;
 use ratatoskr_notes::api::{ApiState, domain_router};
 use ratatoskr_notes::blobs::BlobStore;
+use ratatoskr_notes::bus::{self, BusSettings};
 use ratatoskr_notes::files::FileRecorder;
-use ratatoskr_notes::outbox::{BusSettings, OutboxRelay};
 use ratatoskr_notes::watcher::TreeChange;
 use ratatoskr_notes_contracts::FileChanged;
 use ratatoskr_notes_persistence::test_support::TestDatabase;
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
+use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use crate::support::systemd::FakeSystemd;
@@ -105,9 +106,9 @@ impl Vault {
     async fn events(&self) -> Vec<Value> {
         sqlx::query_scalar(
             "select payload from notes.outbox
-             where event_type = 'notes.file.changed.v1'
+             where subject = 'evt.notes.file.changed.v1'
                and payload -> 'payload' ->> 'connection_id' = $1
-             order by created_at, event_id",
+             order by position",
         )
         .bind(self.connection_id.to_string())
         .fetch_all(self.fixture.pool())
@@ -342,25 +343,31 @@ async fn outbox_relay_publishes_each_event_once_on_its_subject() {
         })
         .await
         .expect("the test stream exists");
-    let relay = OutboxRelay::new(
-        vault.fixture.database.clone(),
-        BusSettings {
-            url: nats_url(),
-            nkey_seed_path: None,
-        },
-    );
+    let settings = BusSettings {
+        url: nats_url(),
+        nkey_seed_path: None,
+    };
+    let notes = bus::connect(&settings).await.expect("the bus is connected");
+    let relay = bus::relay(&vault.fixture.database, notes).expect("the relay");
 
-    let published = relay.publish_pending().await.expect("a pass of the relay");
-    let again = relay.publish_pending().await.expect("a second pass");
+    let never = CancellationToken::new();
+    let published = relay.pass(&never).await.expect("a pass of the relay");
+    let again = relay.pass(&never).await.expect("a second pass");
 
     let rows: i64 = sqlx::query_scalar("select count(*) from notes.outbox")
         .fetch_one(vault.fixture.pool())
         .await
         .expect("the outbox can be counted");
     // The file event, and the report of the connect operation of the plugin connection.
-    assert_eq!(published, 2, "each event of the outbox is published");
+    assert_eq!(
+        published.published, 2,
+        "each event of the outbox is published"
+    );
     assert_eq!(rows, 2, "the outbox holds the file event and one report");
-    assert_eq!(again, 0, "a published event is not published again");
+    assert_eq!(
+        again.published, 0,
+        "a published event is not published again"
+    );
     let stored = vault.events().await;
     let event_id = stored[0]["event_id"]
         .as_str()

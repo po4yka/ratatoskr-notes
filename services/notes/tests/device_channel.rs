@@ -709,7 +709,7 @@ async fn failed_device_connect_has_its_report_at_once() {
          join notes.connections c
            on o.payload -> 'payload' ->> 'operation_id' = c.operation_id::text
          where c.connection_id = $1
-           and o.event_type = 'platform.operation.reported.v1'
+           and o.subject = 'evt.platform.operation.reported.v1'
            and o.payload -> 'payload' ->> 'status' = 'failed'",
     )
     .bind(connection)

@@ -1,8 +1,8 @@
 //! The durable of the write consumer (workspace change `add-notes-write-back`, task 4.1).
 //!
 //! Edge creates `ratatoskr_notes_write_requests` on the command stream; notes never creates it.
-//! The consumer looks the durable up by its name and verifies its filter and its ack wait. Any
-//! other value, or no durable at all, keeps the service not ready. The consumer hands each command
+//! The consumer looks the durable up by its name and verifies its filter, its ack wait and its
+//! delivery limit. Any other value, or no durable at all, keeps the service not ready. The consumer hands each command
 //! of the durable to the write path and acknowledges it after the write path took it.
 
 #![allow(
@@ -22,13 +22,15 @@ use axum::http::{Request, StatusCode};
 use metrics_exporter_prometheus::PrometheusBuilder;
 use ratatoskr_notes::admin::{RuntimeState, admin_router};
 use ratatoskr_notes::blobs::BlobStore;
+use ratatoskr_notes::bus::{self, BusSettings};
 use ratatoskr_notes::files::FileRecorder;
-use ratatoskr_notes::outbox::BusSettings;
 use ratatoskr_notes::writes::Outcome;
 use ratatoskr_notes::writes::{
-    COMMAND_STREAM, Handled, WRITE_DURABLE, WRITE_FILTER, WriteConsumer, Writes,
+    COMMAND_STREAM, Handled, WRITE_DURABLE, WRITE_FILTER, WriteCommands, Writes, write_consumer,
 };
+use ratatoskr_notes_persistence::Database;
 use ratatoskr_notes_persistence::test_support::TestDatabase;
+use ratatoskr_service_runtime::{Backoff, Readiness, Supervisor};
 use tokio_util::sync::CancellationToken;
 use tower::ServiceExt as _;
 
@@ -104,6 +106,42 @@ async fn readiness(runtime: &Arc<RuntimeState>) -> StatusCode {
         .status()
 }
 
+/// The consumer of the write commands with `writes`, as the service supervises it, and what its
+/// readiness makes of it. A failed attempt starts again soon.
+async fn consume(database: &Database, writes: Writes) -> (Supervisor, Arc<RuntimeState>) {
+    let states = Readiness::new();
+    let runtime = Arc::new(RuntimeState::new(database.clone(), states.clone()));
+    runtime.mark_started();
+    let client = bus::connect(&settings())
+        .await
+        .expect("the test NATS server can be reached");
+    let mut tasks = Supervisor::new(states, CancellationToken::new())
+        .with_restart(Backoff::fixed(Duration::from_millis(100)));
+    tasks.spawn_consumer(client, write_consumer(), WriteCommands::new(writes));
+    (tasks, runtime)
+}
+
+/// Stop the consumer as a stop of the service does.
+async fn stop(tasks: Supervisor) {
+    tasks
+        .drain(Duration::from_secs(10))
+        .await
+        .expect("the consumer finishes its command");
+}
+
+/// Whether `/health/ready` of `runtime` answers `status` within 10 s, and still does after some
+/// more attempts of the consumer.
+async fn settles_at(runtime: &Arc<RuntimeState>, status: StatusCode) -> bool {
+    for _ in 0..100 {
+        if readiness(runtime).await == status {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            return readiness(runtime).await == status;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    false
+}
+
 #[tokio::test]
 async fn verifies_write_request_durable() {
     let fixture = TestDatabase::create().await.expect("a test database");
@@ -119,52 +157,43 @@ async fn verifies_write_request_durable() {
         })
         .await
         .expect("the command stream exists");
-    let runtime = Arc::new(RuntimeState::new(fixture.database.clone()));
-    runtime.mark_started();
     let _bus = BUS.lock().await;
-    let consumer = WriteConsumer::new(settings(), Arc::clone(&runtime), writes_of(&fixture));
     let standard = Duration::from_secs(30);
+    let down = StatusCode::SERVICE_UNAVAILABLE;
 
     provision(&stream, None).await;
-    let missing = consumer.verify().await;
-    let missing_ready = readiness(&runtime).await;
+    let (tasks, runtime) = consume(&fixture.database, writes_of(&fixture)).await;
+    let missing = settles_at(&runtime, down).await;
 
-    provision(
-        &stream,
-        Some(durable("cmd.notes.file.other_requested.v1", standard)),
-    )
-    .await;
-    let other_filter = consumer.verify().await;
-    let other_filter_ready = readiness(&runtime).await;
+    let other = durable("cmd.notes.file.other_requested.v1", standard);
+    provision(&stream, Some(other)).await;
+    let other_filter = settles_at(&runtime, down).await;
 
     provision(&stream, Some(durable(WRITE_FILTER, Duration::from_mins(1)))).await;
-    let other_wait = consumer.verify().await;
-    let other_wait_ready = readiness(&runtime).await;
+    let other_wait = settles_at(&runtime, down).await;
+
+    let limited = pull::Config {
+        max_deliver: 5,
+        ..durable(WRITE_FILTER, standard)
+    };
+    provision(&stream, Some(limited)).await;
+    let other_limit = settles_at(&runtime, down).await;
 
     provision(&stream, Some(durable(WRITE_FILTER, standard))).await;
-    let provisioned = consumer.verify().await;
-    let provisioned_ready = readiness(&runtime).await;
+    let provisioned = settles_at(&runtime, StatusCode::OK).await;
 
     provision(&stream, Some(durable(WRITE_FILTER, Duration::from_secs(5)))).await;
-    let changed = consumer.verify().await;
-    let changed_ready = readiness(&runtime).await;
+    let changed = settles_at(&runtime, down).await;
+    stop(tasks).await;
 
     assert_eq!(WRITE_DURABLE, "ratatoskr_notes_write_requests");
     assert_eq!(WRITE_FILTER, "cmd.notes.file.write_requested.v1");
-    assert!(missing.is_err(), "a missing durable is refused");
-    assert_eq!(missing_ready, StatusCode::SERVICE_UNAVAILABLE);
-    assert!(other_filter.is_err(), "another filter is refused");
-    assert_eq!(other_filter_ready, StatusCode::SERVICE_UNAVAILABLE);
-    assert!(other_wait.is_err(), "another ack wait is refused");
-    assert_eq!(other_wait_ready, StatusCode::SERVICE_UNAVAILABLE);
-    assert!(provisioned.is_ok(), "the durable of Edge is accepted");
-    assert_eq!(provisioned_ready, StatusCode::OK);
-    assert!(changed.is_err(), "a durable that changed later is refused");
-    assert_eq!(
-        changed_ready,
-        StatusCode::SERVICE_UNAVAILABLE,
-        "readiness follows the last verification"
-    );
+    assert!(missing, "a missing durable is refused");
+    assert!(other_filter, "another filter is refused");
+    assert!(other_wait, "another ack wait is refused");
+    assert!(other_limit, "a delivery limit is refused");
+    assert!(provisioned, "the durable of Edge is accepted");
+    assert!(changed, "a durable that was replaced later is refused");
 
     provision(&stream, None).await;
     fixture
@@ -211,10 +240,8 @@ async fn delivers_each_command_to_the_write_path() {
         .expect("the command is published")
         .await
         .expect("the command is stored");
-    let runtime = Arc::new(RuntimeState::new(writer.channel.fixture.database.clone()));
-    let stop = CancellationToken::new();
-    let consumer = WriteConsumer::new(settings(), runtime, writer.writes.clone());
-    let running = tokio::spawn(consumer.run(stop.clone()));
+    let database = &writer.channel.fixture.database;
+    let (tasks, _) = consume(database, writer.writes.clone()).await;
 
     let mut outcome = None;
     for _ in 0..100 {
@@ -237,8 +264,7 @@ async fn delivers_each_command_to_the_write_path() {
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    stop.cancel();
-    let _ = running.await;
+    stop(tasks).await;
     let delivered = writer.deliveries(connection).await;
 
     assert_eq!(outcome, Some(Outcome::Pending), "the command is queued");
@@ -318,10 +344,8 @@ async fn a_failed_write_is_delivered_again() {
         .execute(pool)
         .await
         .expect("the table is renamed");
-    let runtime = Arc::new(RuntimeState::new(writer.channel.fixture.database.clone()));
-    let stop = CancellationToken::new();
-    let consumer = WriteConsumer::new(settings(), runtime, writer.writes.clone());
-    let running = tokio::spawn(consumer.run(stop.clone()));
+    let database = &writer.channel.fixture.database;
+    let (tasks, _) = consume(database, writer.writes.clone()).await;
     // A second delivery proves that the first one failed and was answered with a nak.
     let mut redelivered = false;
     for _ in 0..150 {
@@ -346,8 +370,7 @@ async fn a_failed_write_is_delivered_again() {
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    stop.cancel();
-    let _ = running.await;
+    stop(tasks).await;
 
     assert!(restored.is_ok(), "the table is back: {restored:?}");
     assert!(
@@ -410,12 +433,9 @@ async fn a_panic_in_one_write_does_not_stop_the_consumer() {
             .await
             .expect("the command is stored");
     }
-    let runtime = Arc::new(RuntimeState::new(writer.channel.fixture.database.clone()));
-    runtime.mark_started();
-    let stop = CancellationToken::new();
     let defective = writer.writes.clone().with_panic_in_plan("A.md");
-    let consumer = WriteConsumer::new(settings(), Arc::clone(&runtime), defective);
-    let running = tokio::spawn(consumer.run(stop.clone()));
+    let database = &writer.channel.fixture.database;
+    let (tasks, runtime) = consume(database, defective).await;
 
     let mut outcome = None;
     for _ in 0..100 {
@@ -434,8 +454,7 @@ async fn a_panic_in_one_write_does_not_stop_the_consumer() {
         .await
         .expect("the durable exists");
     let delivered = deliveries_of(&mut info).await;
-    stop.cancel();
-    let _ = running.await;
+    stop(tasks).await;
 
     assert_eq!(
         outcome,
@@ -510,11 +529,9 @@ async fn a_panic_after_the_commit_gives_no_second_end() {
         .expect("the command is published")
         .await
         .expect("the command is stored");
-    let runtime = Arc::new(RuntimeState::new(writer.channel.fixture.database.clone()));
-    runtime.mark_started();
     let defective = writer.writes.clone().with_panic_after_commit("Plan.md");
-    let consumer = WriteConsumer::new(settings(), Arc::clone(&runtime), defective);
-    let running = tokio::spawn(consumer.run(CancellationToken::new()));
+    let database = &writer.channel.fixture.database;
+    let (tasks, runtime) = consume(database, defective).await;
 
     let mut settled = false;
     let mut info = stream
@@ -536,9 +553,7 @@ async fn a_panic_after_the_commit_gives_no_second_end() {
         .filter(|report| matches!(report["status"].as_str(), Some("failed" | "succeeded")))
         .collect();
     let delivered = writer.deliveries(connection).await;
-    // The consumer task ends without a stop, as a panic outside a command would end it.
-    running.abort();
-    let _ = running.await;
+    stop(tasks).await;
 
     assert!(settled, "the message is settled");
     assert_eq!(
@@ -554,7 +569,7 @@ async fn a_panic_after_the_commit_gives_no_second_end() {
     assert_eq!(
         readiness(&runtime).await,
         StatusCode::SERVICE_UNAVAILABLE,
-        "the service is not ready once the consumer task ended"
+        "the service is not ready once the consumer ended"
     );
 
     provision(&stream, None).await;

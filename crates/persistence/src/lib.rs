@@ -26,11 +26,11 @@ use secrecy::{ExposeSecret as _, SecretString};
 use sqlx::postgres::{PgPool, PgPoolOptions};
 
 pub use crate::connections::{
-    ConnectOperation, ConnectionRecord, CreateOutcome, NewConnection, NewSecret, OutboxEvent,
+    ConnectOperation, ConnectionRecord, CreateOutcome, NewConnection, NewSecret,
 };
 pub use crate::files::{FileRow, FileTransaction, LockedConnection, NewCollision, NewRevision};
 pub use crate::groups::NoteRow;
-pub use crate::outbox::PendingEvent;
+pub use crate::outbox::{OutboxEvent, outbox};
 pub use crate::reads::{ConnectionStatus, FileSummary, IndexedRow};
 pub use crate::writes::{ConflictRow, NewConflict, NewWrite, OpenConflict, WriteRow};
 
@@ -63,6 +63,10 @@ pub enum PersistenceError {
     /// A query failed.
     #[error("a database query failed")]
     Query(#[source] sqlx::Error),
+
+    /// The outbox already holds a message with this event id.
+    #[error("the event is already in the outbox")]
+    RepeatedEvent,
 
     /// Concurrent writers changed a row between two statements more often than the operation
     /// retries. Repeating the request can succeed.

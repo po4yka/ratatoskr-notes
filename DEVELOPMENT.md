@@ -21,16 +21,18 @@ The tests create one database per test and drop it at the end. They read
 database that `compose.yaml` starts. If the postgres of another Ratatoskr repository uses port
 5432, stop it first or set `NOTES_TEST_DATABASE_URL`.
 
-The test of the outbox relay (`tests/file_events.rs`) needs a NATS server with JetStream. It reads
-`NOTES_TEST_NATS_URL`, and the default is `nats://127.0.0.1:4222`. CI starts one; on a laptop:
+The tests of the relay and of the write consumer (`tests/file_events.rs`, `tests/bus_durables.rs`,
+`tests/bus_readiness.rs`) need a NATS server with JetStream. They read `NOTES_TEST_NATS_URL`, and the
+default is `nats://127.0.0.1:4222`. CI starts one; on a laptop:
 
 ```bash
 docker run -d --rm --name notes-nats -p 127.0.0.1:4222:4222 nats:2.15.4-alpine -js
 ```
 
-The test makes the stream `notes_test_events` for the subjects `evt.notes.>` and
-`evt.platform.operation.reported.v1` on that server. Do not point it at a server that holds the
-stream `ratatoskr_events`, which takes the same subjects.
+The tests make the stream `notes_test_events` for the subjects `evt.notes.>` and
+`evt.platform.operation.reported.v1` on that server, and empty the stream `ratatoskr_commands`. The
+last two files change the same durable, so do not run them at the same time. Do not use a server that
+holds the stream `ratatoskr_events`, which takes the same subjects.
 
 ### Private D-Bus test prerequisite
 
@@ -195,11 +197,11 @@ validates the environment and binds nothing (exit 0 valid, exit 78 invalid).
 | `RATATOSKR__ADMIN__BIND` | `127.0.0.1:9471` | The operator listener. |
 | `RATATOSKR__API__LISTEN_ADDRESS` | `127.0.0.1:8099` | The domain API listener. It must differ from the operator listener. |
 | `RATATOSKR__BLOBS__ROOT` | `/mnt/nvme/ratatoskr/blobs/ratatoskr-notes` | The notes blob root. The start fails when the umask is stricter than 0027, because the store would then remove the setgid bit of a new directory. |
-| `RATATOSKR__BUS__URL` | none | The NATS server of the outbox relay, `nats://` or `tls://`. Without it no relay runs, and the events stay in the outbox. |
-| `RATATOSKR__BUS__NKEY_SEED_PATH` | none | An absolute path: the nkey seed of the `NOTES` identity, `/etc/ratatoskr/notes.nkey` on the host. The relay reads it at each connect. |
+| `RATATOSKR__BUS__URL` | none | The NATS server, `nats://` or `tls://`. Without it no relay and no write consumer runs, and the events stay in the outbox. |
+| `RATATOSKR__BUS__NKEY_SEED_PATH` | none | An absolute path: the nkey seed of the `NOTES` identity, `/etc/ratatoskr/notes.nkey` on the host. It is read at each attempt until the first connection, so a new seed needs a restart. |
 | `RATATOSKR__FILES__MAX_FILE_BYTES` | `67108864` | The largest file that is indexed, 64 MiB, 1 to 1073741824. A larger file publishes no event. |
 | `RATATOSKR__SECRETS__KEY_FILE` | `/etc/ratatoskr/notes-secrets.key` | The 32-byte key of the stored Obsidian passwords: a regular file, not a symbolic link, mode 0400 or 0600, owned by the user of the service. Read at each `sync` connect. |
-| `RATATOSKR__SHUTDOWN__GRACE_SECONDS` | `10` | How long in-flight requests and running logins may take after SIGTERM, 1 to 60. The service fails each running login in this window; the next start fails a login that it did not reach. |
+| `RATATOSKR__SHUTDOWN__GRACE_SECONDS` | `10` | How long in-flight requests and running logins may take after SIGTERM, 1 to 60. The service fails each running login in this window; the next start fails a login that it did not reach. The bus tasks and the sync writer then have the same time again. |
 | `RATATOSKR__TELEMETRY__LOG_FORMAT` | `text` | `text` or `json`. |
 | `RATATOSKR__TELEMETRY__LOG_FILTER` | `info` | A tracing `EnvFilter` directive string. |
 
@@ -212,7 +214,7 @@ database that has no `notes` schema. There are no migrations: a schema change ed
 in place, and the next test database has it.
 A database made before a part of `schema.sql` does not get that part: the column `logged_in_at`,
 the columns `excluded_folders`, `last_sequence` and `device_sequence` of `notes.connections`, the
-column `position` and the index `outbox_one_terminal_report` of `notes.outbox`, the tables
+columns of `notes.outbox` that `ratatoskr-service-runtime` reads, the tables `notes.ended_operations`,
 `notes.files`, `notes.revisions` and `notes.connection_blobs`, or the table
 `notes.path_collisions` with the columns `revision`, `media_type` and `length_bytes`. Drop
 its `notes` schema (`drop schema notes cascade`), and the next start of the service makes it

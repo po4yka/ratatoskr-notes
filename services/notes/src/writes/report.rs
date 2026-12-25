@@ -100,7 +100,6 @@ pub(super) fn failure(code: &str) -> (&'static str, bool) {
 /// The outbox row of `step` for the operation `operation_id` of `owner_id`.
 pub(super) struct ReportRow {
     event_id: Uuid,
-    aggregate_id: String,
     envelope: serde_json::Value,
 }
 
@@ -124,14 +123,13 @@ impl ReportRow {
         )?;
         Ok(Self {
             event_id,
-            aggregate_id,
             envelope: serde_json::to_value(envelope).map_err(|_| EnvelopeBuildError::SERIALIZE)?,
         })
     }
 
     /// The outbox event of the row.
     pub(super) fn event(&self) -> OutboxEvent<'_> {
-        operation::report_event(self.event_id, &self.aggregate_id, &self.envelope)
+        operation::report_event(self.event_id, &self.envelope)
     }
 }
 

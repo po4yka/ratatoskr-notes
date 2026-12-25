@@ -412,7 +412,7 @@ async fn unannounced_conflict_is_announced_later() {
         .execute(writer.channel.fixture.pool())
         .await
         .expect("the conflict is marked unannounced");
-    sqlx::query("delete from notes.outbox where event_type = $1")
+    sqlx::query("delete from notes.outbox where subject = 'evt.' || $1")
         .bind(RAISED)
         .execute(writer.channel.fixture.pool())
         .await
@@ -478,7 +478,7 @@ async fn conflict_resolved_before_its_announcement_is_not_announced() {
         .execute(writer.channel.fixture.pool())
         .await
         .expect("the conflict is marked unannounced");
-    sqlx::query("delete from notes.outbox where event_type = $1")
+    sqlx::query("delete from notes.outbox where subject = 'evt.' || $1")
         .bind(RAISED)
         .execute(writer.channel.fixture.pool())
         .await

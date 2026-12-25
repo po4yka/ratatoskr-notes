@@ -28,7 +28,7 @@ use crate::files::FileRecorder;
 use crate::operation;
 
 /// The aggregate kind of a conflict.
-pub(super) const CONFLICT_AGGREGATE: &str = "notes_conflict";
+const CONFLICT_AGGREGATE: &str = "notes_conflict";
 
 /// The media types that get a merge proposal.
 const MERGEABLE: [&str; 2] = ["text/markdown", "text/plain"];
@@ -219,6 +219,6 @@ pub(super) fn resolved_envelope(
 }
 
 /// The aggregate reference of a conflict, `notes_conflict:<uuid>`.
-pub(super) fn conflict_aggregate(conflict_id: Uuid) -> String {
+fn conflict_aggregate(conflict_id: Uuid) -> String {
     format!("{CONFLICT_AGGREGATE}:{conflict_id}")
 }

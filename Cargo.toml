@@ -32,6 +32,10 @@ ratatoskr-operation-contracts = { git = "https://github.com/po4yka/ratatoskr-con
 # The blob receipt of the device channels: the shared chunked, resumable transfer contract.
 ratatoskr-blob-transfer-contracts = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "3f09d3dba65ec74a8ed434bce2c76ffdbeb46c34" }
 
+# The outbox and its relay, the supervised consumer and the readiness handle. The same revision as
+# the envelopes, because it uses their types.
+ratatoskr-service-runtime = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "3f09d3dba65ec74a8ed434bce2c76ffdbeb46c34" }
+
 # ---- persistence ----
 # No `migrate` feature: the schema is one file, `include_str!`d into the binary by
 # `ratatoskr-notes-persistence`, so a deployment cannot drift from its schema and there is no

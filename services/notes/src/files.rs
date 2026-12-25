@@ -582,13 +582,10 @@ async fn publish(
     let event_id = Uuid::now_v7();
     let envelope = events::file_changed(event_id, &change)?;
     let envelope = serde_json::to_value(&envelope).map_err(|_| RecordError("the event"))?;
-    let aggregate_id = events::file_aggregate(change.file_id);
     transaction
         .write_event(&OutboxEvent {
             event_id,
             event_type: FILE_CHANGED,
-            aggregate_type: events::FILE_AGGREGATE,
-            aggregate_id: &aggregate_id,
             envelope: &envelope,
         })
         .await?;
@@ -668,15 +665,13 @@ pub async fn set_excluded_folders(
         let event_id = Uuid::now_v7();
         let envelope = serde_json::to_value(events::file_changed(event_id, &change)?)
             .map_err(|_| RecordError("the event"))?;
-        events.push((event_id, events::file_aggregate(file.file_id), envelope));
+        events.push((event_id, envelope));
     }
-    for (event_id, aggregate_id, envelope) in &events {
+    for (event_id, envelope) in &events {
         transaction
             .write_event(&OutboxEvent {
                 event_id: *event_id,
                 event_type: FILE_CHANGED,
-                aggregate_type: events::FILE_AGGREGATE,
-                aggregate_id,
                 envelope,
             })
             .await?;
