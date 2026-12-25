@@ -253,3 +253,46 @@ async fn temporary_file_of_a_write_is_not_a_change() {
     stop.cancel();
     watching.await.expect("the watcher stops");
 }
+
+/// `ob` makes a folder and writes a file into it a moment later, while the watcher reads the folder.
+#[tokio::test(start_paused = true)]
+#[cfg_attr(not(target_os = "linux"), ignore = "only Linux has inotify")]
+async fn a_file_that_comes_while_its_new_folder_is_read_is_not_missed() {
+    const FOLDERS: usize = 400;
+    let root = tempfile::tempdir().expect("a working tree");
+    let blobs = tempfile::tempdir().expect("a blob root");
+    let (sender, mut changes) = mpsc::channel(FOLDERS * 2);
+    let stop = CancellationToken::new();
+    let watching = watcher::watch(
+        root.path().to_owned(),
+        BlobStore::new(blobs.path()),
+        sender,
+        stop.clone(),
+    );
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let tree = root.path().to_owned();
+    tokio::task::spawn_blocking(move || {
+        for number in 0..FOLDERS {
+            let folder = tree.join(number.to_string());
+            std::fs::create_dir(&folder).expect("a new folder");
+            // Another moment of the read for each folder.
+            for _ in 0..number * 50 {
+                std::hint::spin_loop();
+            }
+            std::fs::write(folder.join("Note.md"), "# Note\n").expect("a note");
+        }
+    })
+    .await
+    .expect("the folders are made");
+    let mut seen = std::collections::BTreeSet::new();
+    // Less than the time to the next read of the whole tree.
+    let end = tokio::time::Instant::now() + Duration::from_mins(1);
+    while let Ok(Some(change)) = tokio::time::timeout_at(end, changes.recv()).await {
+        if let TreeChange::Revision { path, .. } = change {
+            seen.insert(path);
+        }
+    }
+    assert_eq!(seen.len(), FOLDERS, "each file is found without a rescan");
+    stop.cancel();
+    watching.await.expect("the watcher stops");
+}

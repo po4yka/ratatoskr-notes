@@ -145,14 +145,14 @@ pub fn watch_reporting(
                 biased;
                 () = stop.cancelled() => return,
                 _ = rescan.tick() => {
-                    watcher.scan(&mut events, PathBuf::new()).await;
+                    watcher.scan(&events, PathBuf::new()).await;
                     scanned = true;
                 }
                 notice = events.next() => match notice {
                     events::Notice::Path(path) => watcher.observe(path),
-                    events::Notice::Directory(path) => watcher.scan(&mut events, path).await,
+                    events::Notice::Directory(path) => watcher.scan(&events, path).await,
                     events::Notice::DirectoryGone(path) => watcher.directory_gone(&path),
-                    events::Notice::Rescan => watcher.scan(&mut events, PathBuf::new()).await,
+                    events::Notice::Rescan => watcher.scan(&events, PathBuf::new()).await,
                 },
                 // A file that settles now can be the new path of a removal that is due now.
                 () = sleep_until(next_due) => {
@@ -221,8 +221,6 @@ fn copy_settled(
 /// What a read of a part of the tree found.
 #[derive(Debug, Default)]
 struct Found {
-    /// Each directory that was read.
-    directories: Vec<PathBuf>,
     /// Each regular file and its state.
     files: Vec<(PathBuf, FileState)>,
     /// A directory could not be read, so a file that is not in `files` can still be in the tree.
@@ -230,10 +228,14 @@ struct Found {
 }
 
 /// Read the directory `top` of the tree and every directory under it. It blocks.
-fn walk(root: BorrowedFd<'_>, top: PathBuf) -> Found {
+///
+/// Each directory is watched before it is read. In the other order, a file that comes between the
+/// two is in neither the read nor an event, and only the next read of the whole tree finds it.
+fn walk(root: BorrowedFd<'_>, top: PathBuf, watches: &events::Watches) -> Found {
     let mut found = Found::default();
     let mut open = vec![top];
     while let Some(directory) = open.pop() {
+        watches.add(&directory);
         let opened = beneath::open(root, &directory, OFlags::RDONLY | OFlags::DIRECTORY)
             .and_then(|descriptor| Ok(Dir::new(descriptor)?));
         let mut entries = match opened {
@@ -262,7 +264,6 @@ fn walk(root: BorrowedFd<'_>, top: PathBuf) -> Found {
                 _ => {}
             }
         }
-        found.directories.push(directory);
     }
     found
 }
@@ -413,11 +414,12 @@ impl Watcher {
     /// Read the directory `top` of the tree and every directory under it on the blocking pool:
     /// watch each directory, observe each file, and check each known file under `top` that the
     /// read did not find. The empty path is the whole tree.
-    async fn scan(&mut self, events: &mut events::Events, top: PathBuf) {
+    async fn scan(&mut self, events: &events::Events, top: PathBuf) {
         let root = Arc::clone(&self.root);
         let walked = tokio::task::spawn_blocking({
             let top = top.clone();
-            move || walk(root.as_fd(), top)
+            let watches = events.watches(&self.tree);
+            move || walk(root.as_fd(), top, &watches)
         })
         .await;
         let found = match walked {
@@ -427,9 +429,6 @@ impl Watcher {
                 return;
             }
         };
-        for directory in &found.directories {
-            events.watch_directory(&self.tree, directory);
-        }
         if top.as_os_str().is_empty() {
             self.compare_known(&found);
         }
@@ -606,128 +605,7 @@ pub(crate) mod beneath {
 
 /// The inotify events of a tree, on Linux.
 #[cfg(target_os = "linux")]
-mod events {
-    use std::collections::HashMap;
-    use std::path::{Path, PathBuf};
-
-    use futures_util::StreamExt as _;
-    use inotify::{EventMask, EventStream, Inotify, WatchDescriptor, WatchMask};
-
-    /// What an event tells the watcher.
-    pub(super) enum Notice {
-        /// A file may have changed.
-        Path(PathBuf),
-        /// A directory came into the tree: the watcher reads it.
-        Directory(PathBuf),
-        /// A directory left the tree.
-        DirectoryGone(PathBuf),
-        /// The watcher must read the whole tree: events were lost.
-        Rescan,
-    }
-
-    /// The events that change a file or a directory of the tree.
-    const MASK: WatchMask = WatchMask::CREATE
-        .union(WatchMask::MODIFY)
-        .union(WatchMask::CLOSE_WRITE)
-        .union(WatchMask::ATTRIB)
-        .union(WatchMask::DELETE)
-        .union(WatchMask::MOVED_FROM)
-        .union(WatchMask::MOVED_TO)
-        .union(WatchMask::DONT_FOLLOW)
-        .union(WatchMask::ONLYDIR);
-
-    /// The inotify instance of one tree and the directory of each watch.
-    pub(super) struct Events {
-        stream: Option<EventStream<Vec<u8>>>,
-        directories: HashMap<WatchDescriptor, PathBuf>,
-    }
-
-    impl Events {
-        /// A new inotify instance. When it cannot be made, the watcher only rescans.
-        pub(super) fn open() -> Self {
-            let stream = Inotify::init()
-                .and_then(|inotify| inotify.into_event_stream(vec![0; 16 * 1024]))
-                .inspect_err(|error| {
-                    tracing::error!(%error, "inotify is not available; the working tree is only rescanned");
-                })
-                .ok();
-            Self {
-                stream,
-                directories: HashMap::new(),
-            }
-        }
-
-        /// Watch one directory of the tree. Watching a directory again changes nothing.
-        pub(super) fn watch_directory(&mut self, tree: &Path, directory: &Path) {
-            let Some(stream) = &self.stream else {
-                return;
-            };
-            match stream.watches().add(tree.join(directory), MASK) {
-                Ok(descriptor) => {
-                    self.directories.insert(descriptor, directory.to_owned());
-                }
-                Err(error) => {
-                    tracing::warn!(%error, "a directory of a working tree could not be watched");
-                }
-            }
-        }
-
-        /// What one event tells the watcher, or `None` when it tells nothing.
-        fn notice(
-            &self,
-            mask: EventMask,
-            descriptor: &WatchDescriptor,
-            name: Option<&std::ffi::OsStr>,
-        ) -> Option<Notice> {
-            if mask.contains(EventMask::Q_OVERFLOW) {
-                return Some(Notice::Rescan);
-            }
-            let directory = mask.contains(EventMask::ISDIR);
-            let (Some(parent), Some(name)) = (self.directories.get(descriptor), name) else {
-                // A directory event of a directory that the watcher does not know.
-                return directory.then_some(Notice::Rescan);
-            };
-            let path = parent.join(name);
-            if !directory {
-                Some(Notice::Path(path))
-            } else if mask.intersects(EventMask::CREATE | EventMask::MOVED_TO) {
-                Some(Notice::Directory(path))
-            } else if mask.intersects(EventMask::DELETE | EventMask::MOVED_FROM) {
-                Some(Notice::DirectoryGone(path))
-            } else {
-                None
-            }
-        }
-
-        /// The next notice. Cancel safe: an event is taken only when it is returned.
-        pub(super) async fn next(&mut self) -> Notice {
-            loop {
-                let Some(stream) = &mut self.stream else {
-                    return std::future::pending().await;
-                };
-                let event = match stream.next().await {
-                    Some(Ok(event)) => event,
-                    Some(Err(error)) => {
-                        tracing::error!(%error, "inotify failed; the working tree is only rescanned");
-                        self.stream = None;
-                        continue;
-                    }
-                    None => {
-                        self.stream = None;
-                        continue;
-                    }
-                };
-                if event.mask.contains(EventMask::IGNORED) {
-                    self.directories.remove(&event.wd);
-                    continue;
-                }
-                if let Some(notice) = self.notice(event.mask, &event.wd, event.name.as_deref()) {
-                    return notice;
-                }
-            }
-        }
-    }
-}
+mod events;
 
 /// No inotify: the watcher only rescans.
 #[cfg(not(target_os = "linux"))]
@@ -750,18 +628,32 @@ mod events {
     /// No events.
     pub(super) struct Events;
 
+    /// Watches nothing.
+    pub(super) struct Watches;
+
+    impl Watches {
+        /// Nothing to watch.
+        #[expect(
+            clippy::unused_self,
+            reason = "the same signature as the Linux implementation"
+        )]
+        pub(super) fn add(&self, _directory: &Path) {}
+    }
+
     impl Events {
         /// No events.
         pub(super) fn open() -> Self {
             Self
         }
 
-        /// Nothing to watch.
+        /// The handle that watches nothing.
         #[expect(
             clippy::unused_self,
             reason = "the same signature as the Linux implementation"
         )]
-        pub(super) fn watch_directory(&mut self, _tree: &Path, _directory: &Path) {}
+        pub(super) fn watches(&self, _tree: &Path) -> Watches {
+            Watches
+        }
 
         /// Never ready.
         pub(super) async fn next(&mut self) -> Notice {
