@@ -89,6 +89,7 @@ Tests: `services/notes/tests/sync_supervisor.rs`, `services/notes/tests/terminal
 - The service takes file changes only from the working tree, never from the output of `ob`. It uses inotify, and
   reads the whole tree at its start, every 15 minutes and after a full event queue. On a platform without inotify
   it only rescans.
+- It watches each folder before it reads it, so a file that comes into a new folder at that moment is not missed.
 - A file is settled when its size and modification time have not changed for 2 seconds. Each new settled state
   becomes one revision. The bytes are hashed while they are copied to the blob store; a file that changes during
   the copy waits for a new window.
