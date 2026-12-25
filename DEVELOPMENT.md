@@ -36,7 +36,7 @@ holds the stream `ratatoskr_events`, which takes the same subjects.
 
 ### Private D-Bus test prerequisite
 
-The four `systemd::protocol_tests` start a private `dbus-daemon` child on a temporary Unix
+The `systemd::protocol_tests` start a private `dbus-daemon` child on a temporary Unix
 socket. Put `dbus-daemon` on `PATH` before running the workspace tests: on macOS install the
 [official Homebrew dbus package](https://formulae.brew.sh/formula/dbus) with `brew install dbus`;
 on Debian/Ubuntu install the `dbus-daemon` package. GitHub's Ubuntu runner already provides it.
@@ -87,7 +87,7 @@ Notes on the steps:
 
 ## Tests of the template units
 
-The tests do not use a real systemd. `services/notes/tests/support/systemd.rs` is a fake systemd
+The Rust tests do not use a real systemd; the next section does. `services/notes/tests/support/systemd.rs` is a fake systemd
 bus. When the service starts a login, sync or cleanup unit, the fake reads the shipped file in
 `deploy/systemd/` and runs its `ExecStartPre=` and `ExecStart=` lines with `%i` replaced, `$$` read as `$`, the host
 paths moved into a temporary directory, and `/usr/bin/ob` replaced by a stub. It reads
@@ -220,6 +220,20 @@ columns of `notes.outbox` that `ratatoskr-service-runtime` reads, the tables `no
 its `notes` schema (`drop schema notes cascade`), and the next start of the service makes it
 again from `schema.sql` (AGENTS.md, Development status: no migrations).
 
+## The service unit under a real systemd
+
+`.github/scripts/smoke-unit.sh` runs the shipped units in a privileged Debian 12 container with systemd
+252, polkit, PostgreSQL and NATS, and a stub `ob`. It checks the start through `ratatoskr.target`, a login and both
+sync units through D-Bus, a write into a tree, the modes, the journal namespace and the stop. The CI job
+`artifact` runs it on arm64. It needs Docker, access to `deb.debian.org`, and a binary built for Debian 12:
+
+```bash
+docker buildx build --target export --output type=local,dest=target/export .
+bash .github/scripts/smoke-unit.sh target/export/ratatoskr-notes
+```
+
+It does not cover a real `ob`, the deploy role of `ratatoskr-workspace` or 16 KiB pages.
+
 ## Deploy files
 
 | File | Purpose |
@@ -227,6 +241,8 @@ again from `schema.sql` (AGENTS.md, Development status: no migrations).
 | `deploy/postgres/role.sql` | Creates the role `ratatoskr_notes` in the shared database. |
 | `deploy/nats/identity.conf` | A copy of the `NOTES` stanza of Platform's NATS authorization file. |
 | `deploy/systemd/notes.conf.example` | The environment file of the service on the host. |
+| `deploy/systemd/ratatoskr-notes.service` | The unit of the service ([`service-unit`](docs/specs/service-unit.md)). |
+| `deploy/sysusers.d/ratatoskr-notes.conf` | Declares the user of the service for an installation without the host role of `ratatoskr-workspace`. |
 | `deploy/systemd/ratatoskr-notes-login@.service` | The oneshot unit that runs the first `ob login` and `ob sync-setup` of a `sync` connection. It reads the secrets with `LoadCredential=` from `/run/ratatoskr-notes/credentials/<id>/`. |
 | `deploy/systemd/ratatoskr-notes-sync-pull@.service` | The continuous `ob sync` of a `sync` connection while the write mode is off: `pull-only`, with the conflict strategy `conflict`, as literal arguments. The service starts it after the first login, at each of its own starts, and when the write mode goes off. |
 | `deploy/systemd/ratatoskr-notes-sync-bidi@.service` | The same while the write mode is on: `bidirectional`, with the conflict strategy `conflict`. The service starts it at each of its own starts and when the write mode goes on. Before it starts one sync unit, it stops the other, so the two never run together. Neither unit reads an `EnvironmentFile=` or expands a variable. |
@@ -238,7 +254,7 @@ OBS-024); the trees root `/mnt/nvme/ratatoskr/notes/trees` with the owner `ratat
 the group `ratatoskr-notes-trees` and mode 2770; the clients root `/mnt/nvme/ratatoskr/notes/clients` with
 the owner `ratatoskr-notes-sync` and mode 0700; `/run/ratatoskr-notes`
 owned by `ratatoskr-notes` (`RuntimeDirectory=` of the service unit); the key file; and `ob` at
-`/usr/bin/ob`. The service unit also needs `UMask=0027` for the blob root. The service reads the
+`/usr/bin/ob`. The service reads the
 journal namespace `ratatoskr-notes-sync` of the sync units with `/usr/bin/journalctl`. So the host
 needs this tmpfiles.d entry. It gives the group `ratatoskr-notes` read access to that namespace and
 to no other journal (`%m` is the machine id):
@@ -248,9 +264,8 @@ d  /var/log/journal/%m.ratatoskr-notes-sync 2755 root systemd-journal - -
 A+ /var/log/journal/%m.ratatoskr-notes-sync - - - - group:ratatoskr-notes:r-x,d:group:ratatoskr-notes:r-x
 ```
 
-The entry is not checked on a real Debian 12 host yet (systemd 252). Check there that
-`sudo -u ratatoskr-notes journalctl --namespace=ratatoskr-notes-sync --lines=0` exits 0 after a
-sync unit has run. The deploy role of `ratatoskr-workspace` installs the units and the polkit rule that
+`.github/scripts/smoke-unit.sh` checks the entry with systemd 252. On a host, check that
+`sudo -u ratatoskr-notes journalctl --namespace=ratatoskr-notes-sync --lines=0` exits 0. The deploy role of `ratatoskr-workspace` installs the units and the polkit rule that
 lets `ratatoskr-notes` start and stop them.
 
 ## Workflow

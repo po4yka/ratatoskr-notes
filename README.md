@@ -406,6 +406,14 @@ connection of another owner, or one that is not `connecting` or `active`, answer
 relays.
 `GET /v1/notes/connections` names the mode of each connection in `write_mode` (`on` or `off`).
 
+## Service unit
+
+`deploy/systemd/ratatoskr-notes.service` runs the binary `/usr/local/bin/ratatoskr-notes` as the user
+`ratatoskr-notes` with `/etc/ratatoskr/notes.conf`, as a part of `ratatoskr.target`. The spec
+[`service-unit`](docs/specs/service-unit.md) lists the files that must exist first, the sandbox, the
+memory limits and the release artifact that CI publishes for each commit on `main`. CI runs this
+unit and the template units under systemd 252 in Debian 12 on arm64, with a stub `ob`.
+
 ## Template units
 
 The service starts and stops the units through the systemd D-Bus API as the user
@@ -416,8 +424,8 @@ the client state `/mnt/nvme/ratatoskr/notes/clients/<id>` (owner decision B of 2
 - The trees root has the group `ratatoskr-notes-trees`, whose members are `ratatoskr-notes` and
   `ratatoskr-notes-sync`, the setgid bit and mode 2770 (changed from 2750 for write-back, OBS-024).
   The sync and login units run with `UMask=0007`, so each file of a tree gets that group from the
-  setgid bit and mode 0660 (2770 for a directory). The service creates its files with mode 0660 and
-  its folders with mode 2770 whatever its own umask. The service reads and writes the tree through
+  setgid bit and mode 0660 (2770 for a directory). The service unit has the same umask, so the
+  files and folders that the service creates in a tree have the same modes. The service reads and writes the tree through
   that group, `ob` replaces what the service wrote, and no other user can enter the tree.
 - The client state holds the Sync token and the end-to-end key in plain text. The clients root is
   mode 0700, and the login unit creates the client state of a connection with mode 0700.
@@ -469,7 +477,7 @@ read-only, as the fleet spec `blob-references` allows. No other service may read
   `ratatoskr-notes`, that group, and mode 2750.
 - The service writes each blob with mode 0640 and each new directory with mode 2750. The setgid bit
   gives each new file and directory the group of the root, so the read group can read a blob and
-  no other user can. The service unit runs the service with `UMask=0027`. The service is not in
+  no other user can. The service unit runs the service with `UMask=0007`. The service is not in
   the read group, and a `chmod` by it would remove the setgid bit. So the start of the service fails
   when the umask is stricter than 0027 (`RATATOSKR__BLOBS__ROOT` names the root).
 - A later consumer, for example `ratatoskr-sites`, joins the group in its own change.
@@ -514,7 +522,9 @@ one-time code and is never stored.
 - [x] Review follow-ups of group 6 and the owner decisions of 2026-10-14 (tasks 6.11 to 6.18): the
   journal namespace of the sync units with one follower that starts again, the reads of a working
   tree beneath its root, the umask rule of the blob store, and the split trees and clients roots.
-  The journal namespace and its ACL wait for a check on a real Debian 12 host.
+  The journal namespace and its ACL work in a Debian 12 container with systemd 252.
+- [x] The service unit, the release artifact and the run of all units under a real systemd. Nothing is
+  deployed yet.
 - [ ] The replay test of a recorded pull-only session. The owner removed it from acceptance.
 - [x] Index, file events and the read API (group 7), and the connect operation of workspace design
   D10 (notes tasks 7.9 and 7.10).
