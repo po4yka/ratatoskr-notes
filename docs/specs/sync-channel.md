@@ -113,7 +113,8 @@ client that renamed a folder sends every removal first, and then the new files o
   file that is only deleted is published as `deleted` about 40 seconds later.
 - When several removed files have the same bytes, the one with the same file name is the old path. When that does
   not decide, there is no rename, but a `deleted` and a `created`.
-- A path that comes back is an ordinary change of its file. A new path whose old path still exists is a copy.
+- A path that comes back, also in another Unicode form, is an ordinary change of its file. A new
+  path whose old path still exists is a copy.
 - A file whose bytes also changed is no rename. Nor is one whose old path leaves after the new path settled.
 - `ob` runs while the service is stopped. At its start the service compares the recorded files with the first complete
   read of the tree: a missing file is renamed or removed by the same rules.

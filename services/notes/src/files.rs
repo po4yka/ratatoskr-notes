@@ -202,6 +202,8 @@ impl FileRecorder {
                 length,
             } => match (tree_path(connection_id, from), tree_path(connection_id, to)) {
                 (from, Some(to)) => {
+                    // Two Unicode forms of one name are one path.
+                    let from = from.filter(|from| *from != to);
                     self.record_revision(connection_id, from.as_deref(), &to, digest, *length)
                         .await
                 }

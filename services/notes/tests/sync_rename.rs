@@ -362,3 +362,31 @@ async fn a_rename_acknowledges_a_delete_of_its_old_path() {
     assert_eq!(kinds, expected);
     writer.cleanup().await;
 }
+
+/// The watcher compares the raw names of the tree, so a name that changes only its Unicode form is a
+/// rename to it. The recorded path is in NFC and stays the same.
+#[tokio::test]
+async fn a_rename_between_two_unicode_forms_of_one_path_changes_nothing() {
+    let writer = Writer::new().await;
+    let connection = writer.sync_vault(&[("Caf\u{e9}.md", b"# Cafe\n")]).await;
+    let recorded = writer
+        .recorder()
+        .record(
+            connection,
+            &TreeChange::Renamed {
+                from: PathBuf::from("Caf\u{e9}.md"),
+                to: PathBuf::from("Cafe\u{301}.md"),
+                digest: writer.store(b"# Cafe\n"),
+                length: 7,
+            },
+        )
+        .await
+        .expect("the change is recorded");
+    let kinds: Vec<String> = events(&writer, connection)
+        .await
+        .into_iter()
+        .map(|(_, kind, _, _)| kind)
+        .collect();
+    assert_eq!(kinds, ["created"], "{recorded:?}");
+    writer.cleanup().await;
+}
