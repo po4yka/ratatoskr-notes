@@ -463,14 +463,19 @@ fn open_folder(
         current = match rustix::fs::openat(&current, name, FOLDER, Mode::empty()) {
             Ok(next) => next,
             Err(rustix::io::Errno::NOENT) if create => {
-                match rustix::fs::mkdirat(&current, name, Mode::from_raw_mode(GROUP_FOLDER)) {
+                // Without the setgid bit, which the service unit forbids to ask for
+                // (`RestrictSUIDSGID=`): the kernel gives it to a folder of a setgid folder.
+                match rustix::fs::mkdirat(&current, name, Mode::from_raw_mode(GROUP_FOLDER & 0o777))
+                {
                     Ok(()) | Err(rustix::io::Errno::EXIST) => {}
                     Err(error) => return Err(error.into()),
                 }
                 let created = rustix::fs::openat(&current, name, FOLDER, Mode::empty())?;
-                // The umask of the service (0027, for the blob store) would leave the group
-                // without write; ob, another member of the group, writes into the folder too.
-                rustix::fs::fchmod(&created, Mode::from_raw_mode(GROUP_FOLDER))?;
+                // Outside the unit, a stricter umask than 0007 leaves the group without write; ob,
+                // another member of the group, writes into the folder too.
+                if rustix::fs::fstat(&created)?.st_mode & 0o7777 != GROUP_FOLDER {
+                    rustix::fs::fchmod(&created, Mode::from_raw_mode(GROUP_FOLDER))?;
+                }
                 created
             }
             Err(rustix::io::Errno::NOENT) => return Ok(None),
@@ -559,7 +564,7 @@ fn write_at(folder: BorrowedFd<'_>, name: &OsStr, bytes: &[u8]) -> std::io::Resu
     )
     .map_err(std::io::Error::from)
     .and_then(|opened| {
-        // The umask of the service would leave the group without write.
+        // Outside the unit, a stricter umask than 0007 leaves the group without write.
         rustix::fs::fchmod(&opened, Mode::from_raw_mode(GROUP_FILE))?;
         let mut file = File::from(opened);
         file.write_all(bytes)?;
