@@ -7,6 +7,7 @@
 //! phase `indexing`, records each change that the watcher sent before that, and then makes the
 //! connection `active` with its `notes.vault.connected.v1` and the last report.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -50,11 +51,15 @@ impl Pipeline {
                 () = tokio::time::sleep(TREE_POLL) => {}
             }
         }
+        let Some(known) = self.known(connection_id, &stop).await else {
+            return;
+        };
         let (sender, mut changes) = mpsc::channel(QUEUE);
         let (first_sender, mut first_scan) = oneshot::channel();
         let watching = watcher::watch_reporting(
             tree,
             self.blobs.clone(),
+            known,
             sender,
             stop.child_token(),
             Some(first_sender),
@@ -81,6 +86,40 @@ impl Pipeline {
         }
         drop(changes);
         let _ = watching.await;
+    }
+
+    /// The present files of the connection with their revisions: `ob` can have changed the tree
+    /// while the service was stopped. `None` when `stop` came first.
+    async fn known(
+        &self,
+        connection_id: Uuid,
+        stop: &CancellationToken,
+    ) -> Option<BTreeMap<String, String>> {
+        loop {
+            match self
+                .recorder
+                .database()
+                .present_files_of(connection_id)
+                .await
+            {
+                Ok(files) => {
+                    return Some(
+                        files
+                            .into_iter()
+                            .map(|file| (file.path, file.revision))
+                            .collect(),
+                    );
+                }
+                Err(error) => {
+                    tracing::error!(%error, %connection_id, "the recorded files could not be read; the working tree is not watched yet");
+                }
+            }
+            tokio::select! {
+                biased;
+                () = stop.cancelled() => return None,
+                () = tokio::time::sleep(TREE_POLL) => {}
+            }
+        }
     }
 
     async fn record(&self, connection_id: Uuid, change: &TreeChange) {

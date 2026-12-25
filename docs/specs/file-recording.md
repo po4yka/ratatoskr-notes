@@ -8,7 +8,7 @@ path when its key becomes free. [`bus`](bus.md) says how an event reaches the bu
 - A path whose key another present file holds is kept in `notes.path_collisions` with its hash, media type and
   length. `GET /v1/notes/connections` shows it as the condition `notes.file.path_collision`.
 - When a removal or a rename frees the key, the collision that waits longest becomes a revision of the file. So
-  after a rename from `Note.md` to `note.md`, seen as a new file and a removal, the events are `created` `Note.md`,
+  after a rename from `Note.md` to `note.md` that comes as a new file and a later removal, the events are `created` `Note.md`,
   `deleted` `Note.md` and `created` `note.md`, and no collision is left.
 - Changes are recorded only for a connection that is `connecting` or `active`.
 - `.obsidian` and `.trash` match by path key, as the excluded folders of the owner do: `.Obsidian/` and `.TRASH/`

@@ -525,6 +525,7 @@ one-time code and is never stored.
   The journal namespace and its ACL work in a Debian 12 container with systemd 252.
 - [x] The service unit, the release artifact and the run of all units under a real systemd. Nothing is
   deployed yet.
+- [x] A rename or a folder rename in a `sync` vault keeps the file, also during a restart of the service.
 - [ ] The replay test of a recorded pull-only session. The owner removed it from acceptance.
 - [x] Index, file events and the read API (group 7), and the connect operation of workspace design
   D10 (notes tasks 7.9 and 7.10).

@@ -10,6 +10,9 @@
 //! one revision: the watcher copies the bytes into the blob root and sends
 //! [`TreeChange::Revision`]. A state that already became a revision does not become one again.
 //!
+//! A file that leaves the tree is reported as removed only after [`RENAME_WINDOW`]. When a new path
+//! with the same bytes settles before that, the two are one [`TreeChange::Renamed`] (see [`Held`]).
+//!
 //! The watcher reads regular files only, and never through a symbolic link or outside the tree: it
 //! opens each component of a path with `O_NOFOLLOW`, from the root of the tree. The state of a file is the `fstat` of the open file, and the bytes
 //! of a revision come from the same open file. The watcher opens the root of the tree once, at its
@@ -20,7 +23,7 @@
 //! no inotify, and there the watcher only rescans. Paths are not logged: a file name is the owner's
 //! content.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::OsStr;
 use std::fs::File;
 use std::os::fd::{AsFd as _, BorrowedFd, OwnedFd};
@@ -29,14 +32,19 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
+use ratatoskr_notes_index::paths::nfc_path;
 use rustix::fs::{AtFlags, Dir, FileType, OFlags};
-
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 use crate::blobs::{BlobStore, StoredBlob};
+
+mod held;
+
+use held::Held;
+pub use held::{MAX_HOLD, RENAME_WINDOW};
 
 /// How long the size and the modification time of a file must stay the same before the file is
 /// settled.
@@ -62,6 +70,17 @@ pub enum TreeChange {
         /// The path of the file, relative to the root of the tree.
         path: PathBuf,
     },
+    /// A file that became a revision is at another path now, with the same bytes.
+    Renamed {
+        /// The path before, relative to the root of the tree.
+        from: PathBuf,
+        /// The path now.
+        to: PathBuf,
+        /// The lowercase hex SHA-256 of the bytes.
+        digest: String,
+        /// The number of bytes.
+        length: u64,
+    },
 }
 
 /// Watch `tree` until `stop`, and send each change to `changes`. The watcher also stops when the
@@ -73,15 +92,20 @@ pub fn watch(
     changes: mpsc::Sender<TreeChange>,
     stop: CancellationToken,
 ) -> JoinHandle<()> {
-    watch_reporting(tree, blobs, changes, stop, None)
+    watch_reporting(tree, blobs, BTreeMap::new(), changes, stop, None)
 }
 
-/// [`watch`], and send `()` on `first_scan` once, when the first full read of the tree ended and
-/// each file that it found settled: each revision of that read is on `changes` before it.
+/// [`watch`], with the files that were recorded before this start, and send `()` on `first_scan`
+/// once, when the first full read of the tree ended and each file that it found settled: each
+/// revision of that read is on `changes` before it.
+///
+/// `known` maps the NFC path of each recorded file to its SHA-256. A known file that the first full
+/// read does not find left the tree while nothing watched it.
 #[must_use]
 pub fn watch_reporting(
     tree: PathBuf,
     blobs: BlobStore,
+    known: BTreeMap<String, String>,
     changes: mpsc::Sender<TreeChange>,
     stop: CancellationToken,
     mut first_scan: Option<oneshot::Sender<()>>,
@@ -100,8 +124,10 @@ pub fn watch_reporting(
             root,
             blobs,
             changes,
+            known,
             settled: HashMap::new(),
             pending: HashMap::new(),
+            held: Held::default(),
         };
         // The first tick is at once: the read of the tree at the start.
         let mut rescan = tokio::time::interval(RESCAN_INTERVAL);
@@ -115,24 +141,25 @@ pub fn watch_reporting(
                 let _ = first_scan.send(());
             }
             let next_due = watcher.next_due();
-            let open = tokio::select! {
+            tokio::select! {
                 biased;
                 () = stop.cancelled() => return,
                 _ = rescan.tick() => {
-                    let open = watcher.scan(&mut events, PathBuf::new()).await;
+                    watcher.scan(&mut events, PathBuf::new()).await;
                     scanned = true;
-                    open
                 }
                 notice = events.next() => match notice {
-                    events::Notice::Path(path) => watcher.observe(path).await,
+                    events::Notice::Path(path) => watcher.observe(path),
                     events::Notice::Directory(path) => watcher.scan(&mut events, path).await,
-                    events::Notice::DirectoryGone(path) => watcher.directory_gone(&path).await,
+                    events::Notice::DirectoryGone(path) => watcher.directory_gone(&path),
                     events::Notice::Rescan => watcher.scan(&mut events, PathBuf::new()).await,
                 },
-                () = sleep_until(next_due) => watcher.settle().await,
-            };
-            if !open {
-                return;
+                // A file that settles now can be the new path of a removal that is due now.
+                () = sleep_until(next_due) => {
+                    if !(watcher.settle().await && watcher.release().await) {
+                        return;
+                    }
+                }
             }
         }
     })
@@ -198,6 +225,8 @@ struct Found {
     directories: Vec<PathBuf>,
     /// Each regular file and its state.
     files: Vec<(PathBuf, FileState)>,
+    /// A directory could not be read, so a file that is not in `files` can still be in the tree.
+    incomplete: bool,
 }
 
 /// Read the directory `top` of the tree and every directory under it. It blocks.
@@ -211,6 +240,7 @@ fn walk(root: BorrowedFd<'_>, top: PathBuf) -> Found {
             Ok(entries) => entries,
             Err(error) => {
                 tracing::warn!(%error, "a directory of a working tree could not be read");
+                found.incomplete = true;
                 continue;
             }
         };
@@ -260,7 +290,16 @@ struct Pending {
     due: Instant,
 }
 
-/// The state of one watcher. Every method that sends returns `false` when the receiver is gone.
+/// A file that became a revision.
+#[derive(Debug)]
+struct Settled {
+    /// Its state then. `None` for a file that was recorded before this start: it is read again.
+    state: Option<FileState>,
+    /// The SHA-256 of the revision.
+    digest: String,
+}
+
+/// The state of one watcher. Each method that sends returns `false` when the receiver is gone.
 struct Watcher {
     /// The path of the tree, for the inotify watches only.
     tree: PathBuf,
@@ -269,9 +308,13 @@ struct Watcher {
     root: Arc<OwnedFd>,
     blobs: BlobStore,
     changes: mpsc::Sender<TreeChange>,
-    /// The state of each file that became a revision.
-    settled: HashMap<PathBuf, FileState>,
+    /// The files that were recorded before this start, until the first complete read of the tree.
+    known: BTreeMap<String, String>,
+    /// Each file that became a revision and is in the tree.
+    settled: HashMap<PathBuf, Settled>,
     pending: HashMap<PathBuf, Pending>,
+    /// Each file that became a revision and left the tree, until its removal is reported.
+    held: Held,
 }
 
 impl Watcher {
@@ -280,53 +323,97 @@ impl Watcher {
         open_file(self.root.as_fd(), path).map(|(_, state)| state)
     }
 
-    /// The earliest time at which a pending file is settled.
+    /// The earliest time at which a pending file is settled or a removal is reported.
     fn next_due(&self) -> Option<Instant> {
-        self.pending.values().map(|pending| pending.due).min()
+        self.pending
+            .values()
+            .map(|pending| pending.due)
+            .chain(self.held.next_due())
+            .min()
+    }
+
+    /// Whether the file at `path` became a revision in the state `state`.
+    fn is_settled(&self, path: &Path, state: FileState) -> bool {
+        self.settled
+            .get(path)
+            .is_some_and(|settled| settled.state == Some(state))
     }
 
     /// A file of the tree may have changed.
-    async fn observe(&mut self, path: PathBuf) -> bool {
+    fn observe(&mut self, path: PathBuf) {
         if crate::sync_write::is_write_part(&path) {
-            return true;
+            return;
         }
         let state = self.stat(&path);
-        self.observe_state(path, state).await
+        self.observe_state(path, state);
     }
 
     /// A file of the tree has the state `state` now, or is not a regular file of the tree.
-    async fn observe_state(&mut self, path: PathBuf, state: Option<FileState>) -> bool {
+    fn observe_state(&mut self, path: PathBuf, state: Option<FileState>) {
         match state {
-            Some(state) if self.pending.get(&path).is_some_and(|p| p.seen == state) => true,
-            Some(state) if self.settled.get(&path) == Some(&state) => {
+            Some(state) if self.pending.get(&path).is_some_and(|p| p.seen == state) => {}
+            Some(state) if self.is_settled(&path, state) => {
                 self.pending.remove(&path);
-                true
             }
             Some(state) => {
                 let due = Instant::now() + SETTLE_WINDOW;
                 self.pending.insert(path, Pending { seen: state, due });
-                true
             }
-            None => self.removed(path).await,
+            None => self.removed(&path),
         }
     }
 
-    /// A file is not in the tree. It was removed only when it became a revision before.
-    async fn removed(&mut self, path: PathBuf) -> bool {
-        self.pending.remove(&path);
-        if self.settled.remove(&path).is_none() {
-            return true;
+    /// A file is not in the tree. It was removed only when it became a revision before. The removal
+    /// is held, because the same bytes can come at another path.
+    fn removed(&mut self, path: &Path) {
+        self.pending.remove(path);
+        if let Some(settled) = self.settled.remove(path) {
+            self.held.hold(path.to_owned(), settled.digest);
         }
-        self.changes
-            .send(TreeChange::Removed { path })
-            .await
-            .is_ok()
+    }
+
+    /// Report each removal whose time ended.
+    async fn release(&mut self) -> bool {
+        for path in self.held.take_due() {
+            if self
+                .changes
+                .send(TreeChange::Removed { path })
+                .await
+                .is_err()
+            {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Compare the files that were recorded before this start with the first complete read of the
+    /// tree. `ob` writes the tree also while the service is stopped, so a known file can be gone.
+    fn compare_known(&mut self, found: &Found) {
+        if found.incomplete {
+            return;
+        }
+        for (path, _) in &found.files {
+            let digest = path
+                .to_str()
+                .and_then(|path| self.known.remove(&nfc_path(path)));
+            if let Some(digest) = digest {
+                let recorded = Settled {
+                    state: None,
+                    digest,
+                };
+                self.settled.entry(path.clone()).or_insert(recorded);
+            }
+        }
+        for (path, digest) in std::mem::take(&mut self.known) {
+            self.held.hold(PathBuf::from(path), digest);
+        }
     }
 
     /// Read the directory `top` of the tree and every directory under it on the blocking pool:
     /// watch each directory, observe each file, and check each known file under `top` that the
     /// read did not find. The empty path is the whole tree.
-    async fn scan(&mut self, events: &mut events::Events, top: PathBuf) -> bool {
+    async fn scan(&mut self, events: &mut events::Events, top: PathBuf) {
         let root = Arc::clone(&self.root);
         let walked = tokio::task::spawn_blocking({
             let top = top.clone();
@@ -337,11 +424,14 @@ impl Watcher {
             Ok(found) => found,
             Err(error) => {
                 tracing::error!(%error, "a read of a working tree stopped");
-                return true;
+                return;
             }
         };
         for directory in &found.directories {
             events.watch_directory(&self.tree, directory);
+        }
+        if top.as_os_str().is_empty() {
+            self.compare_known(&found);
         }
         let seen: HashSet<&PathBuf> = found.files.iter().map(|(path, _)| path).collect();
         let missing: Vec<PathBuf> = self
@@ -350,26 +440,18 @@ impl Watcher {
             .filter(|path| !seen.contains(path))
             .collect();
         for (path, state) in found.files {
-            if !self.observe_state(path, Some(state)).await {
-                return false;
-            }
+            self.observe_state(path, Some(state));
         }
         for path in missing {
-            if !self.observe(path).await {
-                return false;
-            }
+            self.observe(path);
         }
-        true
     }
 
     /// A directory left the tree: check each file under it that the watcher knows.
-    async fn directory_gone(&mut self, directory: &Path) -> bool {
+    fn directory_gone(&mut self, directory: &Path) {
         for path in self.known_under(directory) {
-            if !self.observe(path).await {
-                return false;
-            }
+            self.observe(path);
         }
-        true
     }
 
     /// Each file under `directory` that is settled or pending.
@@ -393,13 +475,14 @@ impl Watcher {
             .collect();
         for (path, pending) in due {
             self.pending.remove(&path);
-            let open = match self.stat(&path) {
-                Some(state) if state == pending.seen => self.record(path, state).await,
-                Some(_) => self.observe(path).await,
-                None => self.removed(path).await,
-            };
-            if !open {
-                return false;
+            match self.stat(&path) {
+                Some(state) if state == pending.seen => {
+                    if !self.record(path, state).await {
+                        return false;
+                    }
+                }
+                Some(_) => self.observe(path),
+                None => self.removed(&path),
             }
         }
         true
@@ -408,7 +491,7 @@ impl Watcher {
     /// Copy a settled file into the blob root and send its revision. When the file changed or
     /// left the tree since it settled, or changed during the copy, it is observed again.
     async fn record(&mut self, path: PathBuf, state: FileState) -> bool {
-        if self.settled.get(&path) == Some(&state) {
+        if self.is_settled(&path, state) {
             return true;
         }
         let root = Arc::clone(&self.root);
@@ -419,7 +502,10 @@ impl Watcher {
                 .await;
         let blob = match copied {
             Ok(Ok(Some(blob))) => blob,
-            Ok(Ok(None)) => return self.observe(path).await,
+            Ok(Ok(None)) => {
+                self.observe(path);
+                return true;
+            }
             Ok(Err(error)) => {
                 // The next event or the next rescan tries again.
                 tracing::warn!(%error, "a settled file could not be stored in the blob root");
@@ -430,15 +516,30 @@ impl Watcher {
                 return true;
             }
         };
-        self.settled.insert(path.clone(), state);
-        self.changes
-            .send(TreeChange::Revision {
+        let settled = Settled {
+            state: Some(state),
+            digest: blob.digest.clone(),
+        };
+        let was_here = self.settled.insert(path.clone(), settled).is_some();
+        let from = if self.held.forget(&path) || was_here {
+            None
+        } else {
+            self.held.take_renamed(&path, &blob.digest)
+        };
+        let change = match from {
+            Some(from) => TreeChange::Renamed {
+                from,
+                to: path,
+                digest: blob.digest,
+                length: blob.length,
+            },
+            None => TreeChange::Revision {
                 path,
                 digest: blob.digest,
                 length: blob.length,
-            })
-            .await
-            .is_ok()
+            },
+        };
+        self.changes.send(change).await.is_ok()
     }
 }
 
