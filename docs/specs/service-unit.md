@@ -48,10 +48,10 @@ systemd refuses to start the unit when the seed, the key or a writable root is m
 |---|---|
 | Start, no vault | 5 MiB |
 | A vault of 3000 small notes | 27 MiB |
-| A Markdown file of 60 MB, recorded without an index | 86 MiB, mostly page cache |
-| Three notes of 1 MiB with only headings, embeds or links | 437 MiB |
+| A Markdown file of 60 MB, of which only the frontmatter is indexed | 86 MiB, mostly page cache |
+| Three notes of 1 MiB with only headings, embeds or links | 313 and 437 MiB in two runs |
 
-The index of dense markup needs up to about 400 times the size of the note. So a note over 1 MiB gets no index
+The index of dense markup needs up to about 400 times the size of the note. So of a note over 1 MiB only the frontmatter is indexed
 ([`file-recording`](file-recording.md)), and one note is indexed at a time. The values are not measured on the
 Raspberry Pi.
 

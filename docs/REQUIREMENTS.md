@@ -28,6 +28,6 @@ Requirements that only this repository can see are in [`docs/specs/`](specs/):
 | [`sync-channel`](specs/sync-channel.md) | The systemd units, the supervisor, the expired login and the watcher of a `sync` connection. |
 | [`service-unit`](specs/service-unit.md) | The unit of the service, its sandbox and memory limits, and the release artifact. |
 | [`blob-store`](specs/blob-store.md) | The blob root, its read group and the upload sessions. |
-| [`file-recording`](specs/file-recording.md) | Path collisions, excluded folders and the notes without an index. |
+| [`file-recording`](specs/file-recording.md) | Path collisions, excluded folders and the index of large notes. |
 | [`bus`](specs/bus.md) | The outbox and its relay, the consumer of the write commands, readiness and the stop. |
 | [`site-owner-uploads`](specs/site-owner-uploads.md) | The session kinds and the routes of a site owner session. |

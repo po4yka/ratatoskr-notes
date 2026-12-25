@@ -99,3 +99,15 @@ pub fn parse(text: &str) -> NoteIndex {
     markdown::read(text.get(body_start..).unwrap_or_default(), &mut index);
     index
 }
+
+/// Parse only the frontmatter of the note that starts with `head`: its properties, tags, aliases
+/// and links. Nothing of the body is in the index, and a block that does not end in `head` gives
+/// nothing.
+#[must_use]
+pub fn parse_frontmatter(head: &str) -> NoteIndex {
+    let mut index = NoteIndex::default();
+    if let (Some(yaml), _) = frontmatter::split(head) {
+        frontmatter::read(yaml, &mut index);
+    }
+    index
+}

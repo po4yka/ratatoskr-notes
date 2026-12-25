@@ -671,7 +671,7 @@ async fn an_operation_with_open_rewrites_stays_in_the_device_queue() {
     writer.cleanup().await;
 }
 
-/// A note of more than 1 MiB has no index, and a rename does not read it: the memory that its
+/// The body of a note of more than 1 MiB is not indexed, and a rename does not read it: the memory that its
 /// markup can need is not bounded. Its links stay as they are.
 #[tokio::test]
 async fn a_rename_leaves_a_note_over_the_index_limit_as_it_is() {

@@ -23,6 +23,8 @@ mod resolve;
 mod rewrite;
 mod text;
 
-pub use crate::index::{FrontmatterLink, Heading, Link, LinkForm, NoteIndex, parse};
+pub use crate::index::{
+    FrontmatterLink, Heading, Link, LinkForm, NoteIndex, parse, parse_frontmatter,
+};
 pub use crate::resolve::{LinkCounts, LinkGraph, Vault};
 pub use crate::rewrite::{NewLinkFormat, rewrite_links};
