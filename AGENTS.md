@@ -2,7 +2,7 @@
 
 This repository owns the notes bounded context: connected Obsidian vaults, their files, revisions
 and index, writes into a vault, and the custody of the Obsidian secrets. It ships the service
-`ratatoskr-notes` and four systemd template units. `README.md` (Project status) and `DEVELOPMENT.md`
+`ratatoskr-notes` with its systemd unit, four systemd template units and a release artifact. `README.md` (Project status) and `DEVELOPMENT.md`
 say what exists today. An `AGENTS.md` in a subdirectory may tighten these rules.
 
 ## Working agreements
@@ -153,7 +153,7 @@ only existing contract names use the bare word "vault".
 | When you change | Read |
 |---|---|
 | Connections, device channels, writes or conflicts | `README.md` (Connections, Device channels, Writes) |
-| Secrets, units, D-Bus or the polkit rule | `README.md` (Template units, Secret custody) and `docs/THREAT_MODEL.md` |
+| Secrets, units, D-Bus or the polkit rule | `README.md` (Template units, Secret custody), `docs/specs/service-unit.md` and `docs/THREAT_MODEL.md` |
 | The link rewrite, tests or the fake systemd bus | `docs/TESTING.md` and `DEVELOPMENT.md` (The link-rewrite fixtures, Tests of the template units) |
 
 ## Cross-repository changes
@@ -187,7 +187,7 @@ rolling deployment or secret store. See `ratatoskr-workspace/docs/DEPLOYMENT_TAR
 
 - **No second instance.** It never answers load or an outage. The schema advisory lock, the outbox
   and the one-channel rule stay, because a restart needs them. An upgrade is a stop-start.
-- **Bound everything:** each queue, cache, batch and pool, and `MemoryMax=` in each sync unit.
+- **Bound everything:** each queue, cache, batch and pool, and `MemoryMax=` in each long-running unit.
 - **State has an absolute path** under `/mnt/nvme`, named in its unit: today the blob root
   `/mnt/nvme/ratatoskr/blobs/ratatoskr-notes`, and `trees/<id>` and `clients/<id>` under
   `/mnt/nvme/ratatoskr/notes`. Do not assume the boot device.

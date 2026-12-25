@@ -132,3 +132,60 @@ jobs:
         with:
           tool: cargo-deny
       - run: cargo deny check
+
+  artifact:
+    name: linux/arm64 artifact
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build the image
+        run: |
+          docker build \
+            --build-arg RATATOSKR_GIT_SHA="$GITHUB_SHA" \
+            --tag ratatoskr-notes:ci .
+
+      # The deployable set, exactly. `export` is the stage `ratatoskr-workspace`'s
+      # reusable-release-artifact workflow publishes; its check refuses a binary no unit starts as
+      # firmly as a missing one.
+      - name: The export stage holds exactly the Notes service, for aarch64
+        run: |
+          set -euo pipefail
+          docker buildx build \
+            --target export \
+            --build-arg RATATOSKR_GIT_SHA="$GITHUB_SHA" \
+            --output "type=local,dest=$RUNNER_TEMP/export" .
+          actual=$(python3 -c 'import os, sys; print(" ".join(sorted(os.listdir(sys.argv[1]))))' "$RUNNER_TEMP/export")
+          if [ "$actual" != "ratatoskr-notes" ]; then
+            echo "::error::the export stage holds '$actual', expected 'ratatoskr-notes'"
+            exit 1
+          fi
+          file "$RUNNER_TEMP/export/ratatoskr-notes" | tee /dev/stderr | grep -q 'ARM aarch64'
+
+      # Start, ready, SIGTERM, exit 0. Notes applies its own `schema.sql`. `--network host`, so every
+      # address is 127.0.0.1 as in the unit.
+      - name: The artifact serves and stops cleanly
+        run: bash .github/scripts/smoke-artifact.sh
+
+      # The shipped units with the same binary under systemd 252 in Debian 12, with polkit, PostgreSQL
+      # and NATS, and a stub `ob`.
+      - name: The units run under a real systemd
+        run: bash .github/scripts/smoke-unit.sh "$RUNNER_TEMP/export/ratatoskr-notes"
+
+  # The artifact of this commit, published only after the gate and the arm64 smoke test have passed
+  # on it: `ghcr.io/po4yka/ratatoskr-notes:sha-<commit>` with SHA256SUMS, an SPDX SBOM and a
+  # build-provenance attestation. The steps live once, in ratatoskr-workspace
+  # (`docs/specs/release-artifacts.md`). A tag that already exists is never moved.
+  release-artifact:
+    needs: [gate, artifact]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    permissions:
+      contents: read
+      packages: write      # push to ghcr.io
+      id-token: write      # the OIDC token the attestation is signed with
+      attestations: write  # record the attestation against this repository
+    uses: po4yka/ratatoskr-workspace/.github/workflows/reusable-release-artifact.yml@42353aa155bf415d51dce8a94a2b55ecb5d5a05c # zizmor: ignore[stale-action-refs,ref-version-mismatch]
