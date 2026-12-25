@@ -92,7 +92,7 @@ Tests: `services/notes/tests/sync_supervisor.rs`, `services/notes/tests/terminal
 - A file is settled when its size and modification time have not changed for 2 seconds. Each new settled state
   becomes one revision. The bytes are hashed while they are copied to the blob store; a file that changes during
   the copy waits for a new window.
-- A file that became a revision and leaves the tree is reported as removed.
+- A file that became a revision and leaves the tree is reported as removed, or as renamed ([Renames](#renames)).
 - The watcher reads regular files only, never through a symbolic link and never outside the tree. It opens the
   root of the tree once, without following a link, and opens everything beneath that descriptor, one
   component at a time with `O_NOFOLLOW`. It does not use `openat2`, which `RestrictSUIDSGID=yes` of the service unit
@@ -101,3 +101,23 @@ Tests: `services/notes/tests/sync_supervisor.rs`, `services/notes/tests/terminal
 - It never logs a path, because a file name is content of the owner.
 
 Tests: `services/notes/tests/sync_watcher.rs`.
+
+## Renames
+
+`ob` 0.0.14 never renames a file. It removes the old path and writes the new one, as two records of the server. The
+client that renamed a folder sends every removal first, and then the new files one by one.
+
+- The removal of a file waits. When a new path with the same bytes settles meanwhile, the two are one `renamed`
+  change: the file keeps its `file_id`, so Knowledge starts no second analysis.
+- The wait ends 40 seconds after the last removal or the last rename found, and after 10 minutes at the latest. So a
+  file that is only deleted is published as `deleted` about 40 seconds later.
+- When several removed files have the same bytes, the one with the same file name is the old path. When that does
+  not decide, there is no rename, but a `deleted` and a `created`.
+- A path that comes back is an ordinary change of its file. A new path whose old path still exists is a copy.
+- A file whose bytes also changed is no rename. Nor is one whose old path leaves after the new path settled.
+- `ob` runs while the service is stopped. At its start the service compares the recorded files with the first complete
+  read of the tree: a missing file is renamed or removed by the same rules.
+- A write of the service is acknowledged by the sync writer, which does not wait for this.
+
+Tests: `services/notes/tests/sync_rename.rs`. The behaviour of `ob` comes from reading its code, not from a real
+account.

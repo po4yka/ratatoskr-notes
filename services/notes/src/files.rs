@@ -179,59 +179,120 @@ impl FileRecorder {
         connection_id: Uuid,
         change: &TreeChange,
     ) -> Result<Recorded, RecordError> {
-        let raw = match change {
-            TreeChange::Revision { path, .. } | TreeChange::Removed { path } => path,
-        };
-        if crate::sync_write::is_write_part(raw) {
-            return Ok(Recorded::Nothing);
+        match change {
+            TreeChange::Revision {
+                path,
+                digest,
+                length,
+            } => match tree_path(connection_id, path) {
+                Some(path) => {
+                    self.record_revision(connection_id, None, &path, digest, *length)
+                        .await
+                }
+                None => Ok(Recorded::Nothing),
+            },
+            TreeChange::Removed { path } => match tree_path(connection_id, path) {
+                Some(path) => self.record_removal(connection_id, &path).await,
+                None => Ok(Recorded::Nothing),
+            },
+            TreeChange::Renamed {
+                from,
+                to,
+                digest,
+                length,
+            } => match (tree_path(connection_id, from), tree_path(connection_id, to)) {
+                (from, Some(to)) => {
+                    self.record_revision(connection_id, from.as_deref(), &to, digest, *length)
+                        .await
+                }
+                (Some(from), None) => self.record_removal(connection_id, &from).await,
+                (None, None) => Ok(Recorded::Nothing),
+            },
         }
-        let Some(path) = raw.to_str().map(nfc_path) else {
-            tracing::warn!(%connection_id, "a file whose name is not UTF-8 is not indexed");
-            return Ok(Recorded::Nothing);
+    }
+
+    /// Record that the file at `path` has the bytes `digest` now, and that it was at `from` before
+    /// when `from` is given. Each half of a rename can be the echo of a write of notes: then the
+    /// write owns that half, and only the other half is recorded.
+    async fn record_revision(
+        &self,
+        connection_id: Uuid,
+        from: Option<&str>,
+        path: &str,
+        digest: &str,
+        length: u64,
+    ) -> Result<Recorded, RecordError> {
+        let from = match from {
+            Some(from)
+                if crate::writes::echo(self, connection_id, from, None)
+                    .await?
+                    .is_some() =>
+            {
+                None
+            }
+            from => from,
         };
-        if VaultPath::parse(&path).is_err() {
-            tracing::warn!(%connection_id, "a file whose path the contract refuses is not indexed");
-            return Ok(Recorded::Nothing);
-        }
-        let digest = match change {
-            TreeChange::Revision { digest, .. } => Some(digest.as_str()),
-            TreeChange::Removed { .. } => None,
-        };
-        if let Some(write_id) = crate::writes::echo(self, connection_id, &path, digest).await? {
+        if let Some(write_id) = crate::writes::echo(self, connection_id, path, Some(digest)).await?
+        {
+            if let Some(from) = from {
+                self.record_removal(connection_id, from).await?;
+            }
             return Ok(Recorded::Acknowledged { write_id });
         }
-        let note_index = match change {
-            TreeChange::Revision { digest, length, .. } => {
-                if !self.holds(digest).await {
-                    return Err(RecordError(
-                        "the blob of the revision is not in the blob root",
-                    ));
-                }
-                self.note_index(&path, digest, *length).await
-            }
-            TreeChange::Removed { .. } => None,
-        };
+        if !self.holds(digest).await {
+            return Err(RecordError(
+                "the blob of the revision is not in the blob root",
+            ));
+        }
+        let note_index = self.note_index(path, digest, length).await;
         let Some((mut transaction, connection)) =
             self.database.begin_file_change(connection_id).await?
         else {
             return Ok(Recorded::Nothing);
         };
-        let recorded = match change {
-            TreeChange::Revision { digest, length, .. } => {
-                let revision = Revision {
-                    path: &path,
-                    digest,
-                    length: *length,
-                    note_index: note_index.as_ref(),
-                };
+        let revision = Revision {
+            path,
+            digest,
+            length,
+            note_index: note_index.as_ref(),
+        };
+        let recorded = match from {
+            Some(from) => {
+                self.apply_rename(
+                    &mut transaction,
+                    &connection,
+                    connection_id,
+                    from,
+                    &revision,
+                )
+                .await?
+            }
+            None => {
                 self.apply_revision(&mut transaction, &connection, connection_id, &revision)
                     .await?
             }
-            TreeChange::Removed { .. } => {
-                self.apply_removal(&mut transaction, &connection, connection_id, &path)
-                    .await?
-            }
         };
+        transaction.commit().await?;
+        Ok(recorded)
+    }
+
+    /// Record that `path` left the working tree.
+    async fn record_removal(
+        &self,
+        connection_id: Uuid,
+        path: &str,
+    ) -> Result<Recorded, RecordError> {
+        if let Some(write_id) = crate::writes::echo(self, connection_id, path, None).await? {
+            return Ok(Recorded::Acknowledged { write_id });
+        }
+        let Some((mut transaction, connection)) =
+            self.database.begin_file_change(connection_id).await?
+        else {
+            return Ok(Recorded::Nothing);
+        };
+        let recorded = self
+            .apply_removal(&mut transaction, &connection, connection_id, path)
+            .await?;
         transaction.commit().await?;
         Ok(recorded)
     }
@@ -540,6 +601,23 @@ pub(crate) struct Revision<'a> {
     pub(crate) length: u64,
     /// The index of a Markdown note.
     pub(crate) note_index: Option<&'a serde_json::Value>,
+}
+
+/// The NFC form of a path of a working tree, or `None` when notes records nothing for it: a
+/// temporary file of its own writes, a name that is not UTF-8 or a path that the contract refuses.
+fn tree_path(connection_id: Uuid, raw: &Path) -> Option<String> {
+    if crate::sync_write::is_write_part(raw) {
+        return None;
+    }
+    let Some(path) = raw.to_str().map(nfc_path) else {
+        tracing::warn!(%connection_id, "a file whose name is not UTF-8 is not indexed");
+        return None;
+    };
+    if VaultPath::parse(&path).is_err() {
+        tracing::warn!(%connection_id, "a file whose path the contract refuses is not indexed");
+        return None;
+    }
+    Some(path)
 }
 
 /// The admission view of a stored file.

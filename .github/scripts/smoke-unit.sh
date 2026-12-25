@@ -212,6 +212,13 @@ inside setpriv --reuid=ratatoskr-notes-sync --regid=ratatoskr-notes-sync --init-
 until_true 'inotify reports a file that ob writes' \
   sql_is "select count(*) from notes.files where connection_id = '$connection' and path = 'Idea.md'" 1
 
+# `ob` applies a rename as a removal and a new file.
+file_id=$(sql "select file_id from notes.files where connection_id = '$connection' and path = 'Idea.md'")
+inside setpriv --reuid=ratatoskr-notes-sync --regid=ratatoskr-notes-sync --init-groups \
+  sh -c "umask 0007; rm $tree/Idea.md; mkdir $tree/Ideas; printf '# Idea\n' > $tree/Ideas/Idea.md"
+until_true 'a rename in the vault keeps the file' \
+  sql_is "select path from notes.files where file_id = '$file_id' and state = 'present'" Ideas/Idea.md
+
 # --- a write into the tree, and the modes under RestrictSUIDSGID= and the umask --------------------
 call PUT "/v1/notes/connections/$connection/write-mode" '{"write_mode":"on"}' >/dev/null
 until_true 'the write mode starts the bidirectional unit' active "ratatoskr-notes-sync-bidi@$connection.service"

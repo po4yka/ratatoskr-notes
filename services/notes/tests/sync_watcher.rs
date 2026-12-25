@@ -235,7 +235,9 @@ async fn temporary_file_of_a_write_is_not_a_change() {
     let paths: Vec<PathBuf> = seen
         .iter()
         .map(|change| match change {
-            TreeChange::Revision { path, .. } | TreeChange::Removed { path } => path.clone(),
+            TreeChange::Revision { path, .. }
+            | TreeChange::Removed { path }
+            | TreeChange::Renamed { to: path, .. } => path.clone(),
         })
         .collect();
     assert_eq!(
