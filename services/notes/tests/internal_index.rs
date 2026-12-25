@@ -291,3 +291,49 @@ async fn malformed_query_of_the_index_route_is_refused() {
 
     writer.cleanup().await;
 }
+
+/// Sites publishes every note of a publication in the mode `all` that does not say `publish: false`.
+/// A note whose frontmatter cannot be read could say it.
+#[tokio::test]
+async fn a_note_with_an_unreadable_frontmatter_is_not_public() {
+    let writer = Writer::new().await;
+    let deep = format!(
+        "---\npublish: true\na:\n  {}x\n---\n# Deep\n",
+        "- ".repeat(20_000)
+    );
+    let mut large = String::from("---\npublish: false\n");
+    while large.len() < 1_100_000 {
+        large.push_str("# a comment of the frontmatter\n");
+    }
+    large.push_str("---\n# Large\n");
+    let connection = writer
+        .vault(&[
+            (
+                "Broken.md",
+                b"---\ntitle: [\npublish: false\n---\n# Broken\n",
+            ),
+            ("Deep.md", deep.as_bytes()),
+            ("Large.md", large.as_bytes()),
+            ("Latin.md", b"---\npublish: false\n---\n\xe9\n"),
+            ("Plain.md", b"# Plain\n"),
+        ])
+        .await;
+    let route = format!("/internal/connections/{connection}/files?owner={OWNER}");
+    let (status, body) = get_from(&writer, &route, "127.0.0.1:40000").await;
+    assert_eq!(status, StatusCode::OK);
+    let answer: Value = serde_json::from_slice(&body).expect("the answer is JSON");
+    for path in ["Broken.md", "Deep.md", "Large.md", "Latin.md"] {
+        assert_eq!(
+            file(&answer, path)["frontmatter"],
+            json!({ "publish": false }),
+            "{path}"
+        );
+    }
+    assert_eq!(file(&answer, "Plain.md")["frontmatter"], Value::Null);
+    assert_eq!(
+        file(&answer, "Deep.md")["headings"],
+        json!([{ "level": 1, "heading": "Deep" }]),
+        "the note is kept"
+    );
+    writer.cleanup().await;
+}

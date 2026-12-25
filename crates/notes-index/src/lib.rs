@@ -22,6 +22,7 @@ pub mod paths;
 mod resolve;
 mod rewrite;
 mod text;
+mod yaml;
 
 pub use crate::index::{
     FrontmatterLink, Heading, Link, LinkForm, NoteIndex, parse, parse_frontmatter,

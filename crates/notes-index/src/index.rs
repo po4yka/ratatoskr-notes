@@ -9,6 +9,10 @@ use crate::{frontmatter, markdown};
 pub struct NoteIndex {
     /// The frontmatter as JSON, or `None` when the note has none.
     pub frontmatter: Option<Map<String, Value>>,
+    /// The note starts with a frontmatter that cannot be read, so nobody knows what it says. The
+    /// key is in the JSON only then.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub frontmatter_invalid: bool,
     /// The tags of the frontmatter key `tags`, then the tags of the text, each with its `#`, in
     /// the order of the note. Tags are not normalised.
     pub tags: Vec<String>,
@@ -95,19 +99,23 @@ pub fn parse(text: &str) -> NoteIndex {
     let (frontmatter, body_start) = frontmatter::split(text);
     if let Some(yaml) = frontmatter {
         frontmatter::read(yaml, &mut index);
+    } else {
+        index.frontmatter_invalid = frontmatter::looks_like_one(text);
     }
     markdown::read(text.get(body_start..).unwrap_or_default(), &mut index);
     index
 }
 
 /// Parse only the frontmatter of the note that starts with `head`: its properties, tags, aliases
-/// and links. Nothing of the body is in the index, and a block that does not end in `head` gives
-/// nothing.
+/// and links. Nothing of the body is in the index, and a block that does not end in `head` is
+/// invalid.
 #[must_use]
 pub fn parse_frontmatter(head: &str) -> NoteIndex {
     let mut index = NoteIndex::default();
     if let (Some(yaml), _) = frontmatter::split(head) {
         frontmatter::read(yaml, &mut index);
+    } else {
+        index.frontmatter_invalid = frontmatter::starts_one(head);
     }
     index
 }
