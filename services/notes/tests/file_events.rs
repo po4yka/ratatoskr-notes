@@ -470,3 +470,35 @@ async fn case_only_rename_indexes_the_new_path() {
 
     vault.cleanup().await;
 }
+
+/// The index of a Markdown note costs up to about 400 times its size in memory, and the unit of the
+/// service has a memory limit. So a very large note is recorded without an index.
+#[tokio::test]
+async fn a_note_over_the_index_limit_is_recorded_without_an_index() {
+    let vault = Vault::new().await;
+    let limit = 1024 * 1024;
+    let mut note = b"# Plan\n".to_vec();
+    note.resize(limit, b'a');
+    vault.save("Largest.md", &note).await;
+    note.push(b'a');
+    vault.save("TooLarge.md", &note).await;
+
+    let recorded: Vec<(String, bool)> = sqlx::query_as(
+        "select f.path, r.note_index is not null
+         from notes.files f
+         join notes.revisions r on r.file_id = f.file_id and r.revision = f.revision
+         where f.connection_id = $1 order by f.path",
+    )
+    .bind(vault.connection_id)
+    .fetch_all(vault.fixture.pool())
+    .await
+    .expect("the files can be read");
+    assert_eq!(
+        recorded,
+        [
+            ("Largest.md".to_owned(), true),
+            ("TooLarge.md".to_owned(), false)
+        ]
+    );
+    vault.cleanup().await;
+}

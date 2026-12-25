@@ -21,6 +21,7 @@ use ratatoskr_notes_index::paths::{
 use ratatoskr_notes_persistence::{
     Database, FileRow, FileTransaction, LockedConnection, NewCollision, NewRevision, OutboxEvent,
 };
+use tokio::sync::Semaphore;
 use uuid::Uuid;
 
 use crate::blobs::BlobStore;
@@ -29,6 +30,15 @@ use crate::watcher::TreeChange;
 
 /// The most excluded folders of one connection; `schema.sql` holds the same bound.
 pub const MAX_EXCLUDED_FOLDERS: usize = 64;
+
+/// The largest Markdown note that gets an index, in bytes. The index of dense markup, such as a file
+/// of links only, needs up to about 400 times the size of the note in memory. Without this limit one such
+/// file in a tree ends the process at the `MemoryMax=` of its unit, and again after each restart.
+pub const MAX_INDEXED_BYTES: u64 = 1024 * 1024;
+
+/// One note is indexed at a time in the process, so the memory of an index is bounded whatever the
+/// number of connections.
+static INDEXING: Semaphore = Semaphore::const_new(1);
 
 /// The SHA-256 of no bytes.
 pub(crate) const EMPTY_SHA256: &str =
@@ -280,7 +290,9 @@ impl FileRecorder {
         digest: &str,
         length: u64,
     ) -> Option<serde_json::Value> {
-        if media_type(path) != "text/markdown" || length > self.max_file_bytes {
+        if media_type(path) != "text/markdown"
+            || length > self.max_file_bytes.min(MAX_INDEXED_BYTES)
+        {
             return None;
         }
         index_of(&self.blobs.path_of(digest)?).await
@@ -541,12 +553,14 @@ fn current_of(file: &FileRow) -> Current<'_> {
 /// The index of the Markdown note in `blob`, as JSON. `None` when the blob cannot be read or is not
 /// UTF-8: the file is still recorded, without an index.
 async fn index_of(blob: &Path) -> Option<serde_json::Value> {
+    let _one_at_a_time = INDEXING.acquire().await.ok()?;
     let bytes = tokio::fs::read(blob).await.ok()?;
     let text = String::from_utf8(bytes).ok()?;
-    let index = tokio::task::spawn_blocking(move || ratatoskr_notes_index::parse(&text))
-        .await
-        .ok()?;
-    serde_json::to_value(index).ok()
+    tokio::task::spawn_blocking(move || {
+        serde_json::to_value(ratatoskr_notes_index::parse(&text)).ok()
+    })
+    .await
+    .ok()?
 }
 
 /// Mark `file` deleted, and publish its `deleted` event, which names its last revision and no blob.
