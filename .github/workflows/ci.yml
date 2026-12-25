@@ -188,4 +188,4 @@ jobs:
       packages: write      # push to ghcr.io
       id-token: write      # the OIDC token the attestation is signed with
       attestations: write  # record the attestation against this repository
-    uses: po4yka/ratatoskr-workspace/.github/workflows/reusable-release-artifact.yml@42353aa155bf415d51dce8a94a2b55ecb5d5a05c # zizmor: ignore[stale-action-refs,ref-version-mismatch]
+    uses: po4yka/ratatoskr-workspace/.github/workflows/reusable-release-artifact.yml@6409a49a46ebd3b8364496cb4c1586b13e19d112 # zizmor: ignore[stale-action-refs,ref-version-mismatch]
