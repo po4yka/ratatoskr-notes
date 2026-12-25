@@ -180,7 +180,7 @@ the host may be changed is written in one place only, the top of
 to deploy, measure the host against `main`, or take what runs there for the state of this repository.
 
 One machine, and no second one: a Raspberry Pi 5, `aarch64`, 4 cores, 16 GiB RAM, no disk swap,
-Debian 12, glibc 2.36, systemd 252, 16 KiB pages, root moving to an NVMe SSD. One unit supervises
+Debian 13, glibc 2.41, systemd 257, 16 KiB pages, root on an SD card. One unit supervises
 the one `ratatoskr-notes` process. Four template units run Obsidian Headless (`ob`, Node.js 26) per
 `sync` connection: `ratatoskr-notes-sync-pull@<id>` or `ratatoskr-notes-sync-bidi@<id>`,
 `ratatoskr-notes-login@<id>` and `ratatoskr-notes-cleanup@<id>`. Other tenants share the PostgreSQL
@@ -193,8 +193,8 @@ rolling deployment or secret store. See `ratatoskr-workspace/docs/DEPLOYMENT_TAR
 - **State has an absolute path** under `/mnt/nvme`, named in its unit: today the blob root
   `/mnt/nvme/ratatoskr/blobs/ratatoskr-notes`, and `trees/<id>` and `clients/<id>` under
   `/mnt/nvme/ratatoskr/notes`. Do not assume the boot device.
-- **Verify that a dependency runs here.** It needs a `linux/arm64` build for glibc 2.36 that works
-  on 16 KiB pages. `PrivatePIDs=` needs systemd 257, so it is not available.
+- **Verify that a dependency runs here.** It needs a `linux/arm64` build for glibc 2.36, the floor of
+  the binaries, that works on 16 KiB pages.
 - **Ports come from that document:** domain API `8099`, operator listener `9471`. A compiled default
   is for a developer machine only. Never widen a bind to `0.0.0.0`.
 - Only Edge reaches the domain API from outside the host. Nothing outside reaches the operator
