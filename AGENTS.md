@@ -174,8 +174,10 @@ needs a `ratatoskr-workspace` changeset. Order: contracts, consumers, producers,
 
 ## Deployment target
 
-**The host is frozen: nothing is deployed to it and nothing on it is changed.** Do not offer to
-deploy, measure the host against `main`, or take what runs there for the state of this repository.
+**Nothing is deployed from this repository.** The deployment runs from `ratatoskr-workspace`. Whether
+the host may be changed is written in one place only, the top of
+`ratatoskr-workspace/docs/DEPLOYMENT_TARGET.md`: read it there and do not repeat it here. Do not offer
+to deploy, measure the host against `main`, or take what runs there for the state of this repository.
 
 One machine, and no second one: a Raspberry Pi 5, `aarch64`, 4 cores, 16 GiB RAM, no disk swap,
 Debian 12, glibc 2.36, systemd 252, 16 KiB pages, root moving to an NVMe SSD. One unit supervises
