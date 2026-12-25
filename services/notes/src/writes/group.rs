@@ -30,7 +30,7 @@ use super::queue::Locked;
 use super::report::{FileResult, Step};
 use super::request::Request;
 use super::{CONFLICT, Outcome, PARTIALLY_APPLIED};
-use crate::files::{FileRecorder, RecordError, media_type};
+use crate::files::{FileRecorder, MAX_INDEXED_BYTES, RecordError, media_type};
 
 /// One link rewrite of a group: an `update` of a linking note.
 #[derive(Debug, Clone)]
@@ -170,10 +170,13 @@ fn links_a_name(index: Option<serde_json::Value>, names: &[String]) -> bool {
     })
 }
 
-/// The UTF-8 text of the blob `digest`, or `None` when the store does not hold it or it is not
-/// UTF-8.
+/// The UTF-8 text of the blob `digest`, or `None` when the store does not hold it, it is not UTF-8,
+/// or it is longer than [`MAX_INDEXED_BYTES`]: the rewrite parses the note as the index does.
 async fn text_of(recorder: &FileRecorder, digest: &str) -> Option<String> {
     let path = recorder.blobs().path_of(digest)?;
+    if tokio::fs::metadata(&path).await.ok()?.len() > MAX_INDEXED_BYTES {
+        return None;
+    }
     let bytes = tokio::fs::read(path).await.ok()?;
     String::from_utf8(bytes).ok()
 }

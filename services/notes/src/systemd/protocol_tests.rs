@@ -15,6 +15,7 @@ type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 #[zbus(prefix = "org.freedesktop.systemd1")]
 enum FixtureError {
     NoSuchUnit(String),
+    AlreadySubscribed(String),
 }
 
 struct Manager {
@@ -25,8 +26,14 @@ struct Manager {
 
 #[zbus::interface(name = "org.freedesktop.systemd1.Manager")]
 impl Manager {
-    fn subscribe(&self) {
-        self.subscribed.store(true, Ordering::SeqCst);
+    /// systemd refuses the second subscription of one client.
+    fn subscribe(&self) -> Result<(), FixtureError> {
+        if self.subscribed.swap(true, Ordering::SeqCst) {
+            return Err(FixtureError::AlreadySubscribed(
+                "Client is already subscribed.".into(),
+            ));
+        }
+        Ok(())
     }
 
     async fn start_unit(
@@ -187,6 +194,22 @@ async fn unrelated_job_is_ignored() -> TestResult {
     )
     .await??;
     assert_eq!(result, JobResult::Done);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_second_job_of_the_service_runs() -> TestResult {
+    let fixture = Fixture::new(false).await?;
+    let unit = UnitName::login(uuid::Uuid::nil());
+    for _ in 0..2 {
+        let result = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            fixture.bus.start_unit(&unit),
+        )
+        .await??;
+        assert_eq!(result, JobResult::Done);
+    }
+    assert_eq!(fixture.bus.stop_unit(&unit).await?, JobResult::Done);
     Ok(())
 }
 

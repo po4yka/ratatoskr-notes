@@ -21,6 +21,8 @@ use ratatoskr_notes_index::paths::{
 use ratatoskr_notes_persistence::{
     Database, FileRow, FileTransaction, LockedConnection, NewCollision, NewRevision, OutboxEvent,
 };
+use tokio::io::AsyncReadExt as _;
+use tokio::sync::Semaphore;
 use uuid::Uuid;
 
 use crate::blobs::BlobStore;
@@ -29,6 +31,16 @@ use crate::watcher::TreeChange;
 
 /// The most excluded folders of one connection; `schema.sql` holds the same bound.
 pub const MAX_EXCLUDED_FOLDERS: usize = 64;
+
+/// The largest Markdown note whose body is indexed, in bytes. The index of a larger one has only the
+/// frontmatter, which ends in this many bytes. The index of dense markup, such as a file
+/// of links only, needs up to about 400 times the size of the note in memory. Without this limit one such
+/// file in a tree ends the process at the `MemoryMax=` of its unit, and again after each restart.
+pub const MAX_INDEXED_BYTES: u64 = 1024 * 1024;
+
+/// One note is indexed at a time in the process, so the memory of an index is bounded whatever the
+/// number of connections.
+static INDEXING: Semaphore = Semaphore::const_new(1);
 
 /// The SHA-256 of no bytes.
 pub(crate) const EMPTY_SHA256: &str =
@@ -272,8 +284,8 @@ impl FileRecorder {
         }
     }
 
-    /// The index of the revision `digest` of `path` when it is a Markdown note that is not too
-    /// large, read from the blob store. `None` for any other file.
+    /// The index of the revision `digest` of `path` when it is a Markdown note, read from the blob
+    /// store. `None` for any other file. Over [`MAX_INDEXED_BYTES`] it has only the frontmatter.
     pub(crate) async fn note_index(
         &self,
         path: &str,
@@ -539,14 +551,35 @@ fn current_of(file: &FileRow) -> Current<'_> {
 }
 
 /// The index of the Markdown note in `blob`, as JSON. `None` when the blob cannot be read or is not
-/// UTF-8: the file is still recorded, without an index.
+/// UTF-8: the file is still recorded, without an index. Of a note over [`MAX_INDEXED_BYTES`], only
+/// the first bytes are read, for the frontmatter: `publish: false` in it keeps the note out of a site.
 async fn index_of(blob: &Path) -> Option<serde_json::Value> {
-    let bytes = tokio::fs::read(blob).await.ok()?;
-    let text = String::from_utf8(bytes).ok()?;
-    let index = tokio::task::spawn_blocking(move || ratatoskr_notes_index::parse(&text))
+    let _one_at_a_time = INDEXING.acquire().await.ok()?;
+    let file = tokio::fs::File::open(blob).await.ok()?;
+    let whole = file.metadata().await.ok()?.len() <= MAX_INDEXED_BYTES;
+    let mut bytes = Vec::new();
+    file.take(MAX_INDEXED_BYTES)
+        .read_to_end(&mut bytes)
         .await
         .ok()?;
-    serde_json::to_value(index).ok()
+    if let Err(error) = std::str::from_utf8(&bytes)
+        && !whole
+        && error.error_len().is_none()
+    {
+        // The limit is inside a character.
+        bytes.truncate(error.valid_up_to());
+    }
+    let text = String::from_utf8(bytes).ok()?;
+    tokio::task::spawn_blocking(move || {
+        let index = if whole {
+            ratatoskr_notes_index::parse(&text)
+        } else {
+            ratatoskr_notes_index::parse_frontmatter(&text)
+        };
+        serde_json::to_value(index).ok()
+    })
+    .await
+    .ok()?
 }
 
 /// Mark `file` deleted, and publish its `deleted` event, which names its last revision and no blob.

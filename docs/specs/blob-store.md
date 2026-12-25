@@ -12,7 +12,7 @@ Sites read the blob root; devices and owner sessions use the upload routes throu
 - Each blob has mode 0640 and each directory mode 2750. The setgid bit gives them the group of the root,
   `ratatoskr-notes-blobs`; no other user can read a blob.
 - The service is not in that group, and a `chmod` by it would remove the setgid bit. So opening the store, the
-  first step of the start, refuses a umask stricter than 0027, and the process exits 1. The check runs on Linux
+  first step of the start, refuses a umask stricter than 0027, and the process exits 1. The service unit sets 0007. The check runs on Linux
   only.
 - Opening the store also deletes the staged copies (`.part`) that an earlier process left.
 

@@ -670,3 +670,31 @@ async fn an_operation_with_open_rewrites_stays_in_the_device_queue() {
 
     writer.cleanup().await;
 }
+
+/// The body of a note of more than 1 MiB is not indexed, and a rename does not read it: the memory that its
+/// markup can need is not bounded. Its links stay as they are.
+#[tokio::test]
+async fn a_rename_leaves_a_note_over_the_index_limit_as_it_is() {
+    let writer = Writer::new().await;
+    let a = b"# A\n";
+    let small = b"See [[A]].\n";
+    let mut large = small.to_vec();
+    large.resize(1024 * 1024 + 1, b'a');
+    let connection = writer
+        .vault(&[("A.md", a), ("Large.md", &large), ("Small.md", small)])
+        .await;
+    let renamed = command(connection, &rename("A.md", &sha256(a), "B.md"));
+    assert!(matches!(
+        writer.send(&renamed).await,
+        Handled::Queued { .. }
+    ));
+    let rewritten: Vec<String> = sqlx::query_scalar(
+        "select path from notes.writes where connection_id = $1 and kind = 'update' order by path",
+    )
+    .bind(connection)
+    .fetch_all(writer.channel.fixture.pool())
+    .await
+    .expect("the writes can be read");
+    assert_eq!(rewritten, ["Small.md"]);
+    writer.cleanup().await;
+}

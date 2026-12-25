@@ -275,7 +275,7 @@ fn check_umask() -> std::io::Result<()> {
     if umask & !STRICTEST_UMASK & 0o777 != 0 {
         return Err(std::io::Error::other(format!(
             "the umask {umask:04o} is stricter than 0027: the blob store would remove the setgid \
-             bit of its directories; give the service UMask=0027"
+             bit of its directories; ratatoskr-notes.service sets UMask=0007"
         )));
     }
     Ok(())

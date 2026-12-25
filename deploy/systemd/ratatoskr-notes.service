@@ -1,0 +1,98 @@
+# services/notes/tests/service_unit.rs compares this file with the service and with the template
+# units, and services/notes/tests/service_umask.rs writes with its umask. DEVELOPMENT.md (The service
+# unit under a real systemd) says how to run it in a Debian 12 container.
+[Unit]
+Description=Ratatoskr Notes
+Documentation=https://github.com/po4yka/ratatoskr-notes/blob/main/docs/specs/service-unit.md
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=0
+# Stopped and restarted with the rest of the deployment; see ratatoskr.target in ratatoskr-platform.
+# The sync units are not part of it: they continue while the service restarts.
+PartOf=ratatoskr.target
+
+[Service]
+Type=exec
+# The host role of ratatoskr-workspace creates the user; deploy/sysusers.d/ratatoskr-notes.conf
+# declares it. The polkit rule of that role lets this user start and stop the template units.
+User=ratatoskr-notes
+Group=ratatoskr-notes
+EnvironmentFile=/etc/ratatoskr/notes.conf
+ExecStartPre=/usr/local/bin/ratatoskr-notes check-config
+ExecStart=/usr/local/bin/ratatoskr-notes
+Restart=always
+RestartSec=10s
+KillSignal=SIGTERM
+# SIGTERM goes to the service only. It ends its journalctl child itself; a signal to the child first
+# would look like an unreadable journal in the log of each stop.
+KillMode=mixed
+# A stop takes at most two windows of RATATOSKR__SHUTDOWN__GRACE_SECONDS (at most 60 each): one for
+# the requests and the running logins, one for the bus tasks and the sync writer. The rest is for the
+# close of the database. With the default of 10 s, a stop takes at most about 20 s.
+TimeoutStopSec=130s
+
+StandardOutput=append:/mnt/nvme/ratatoskr/logs/notes.log
+StandardError=append:/mnt/nvme/ratatoskr/logs/notes.log
+
+# docs/specs/service-unit.md says what was measured for these values.
+MemoryHigh=768M
+MemoryMax=1G
+CPUQuota=100%
+TasksMax=128
+
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+RestrictNamespaces=yes
+RestrictRealtime=yes
+# This refuses each mkdir and chmod that asks for the setgid bit. The service never needs one: a new
+# folder of a working tree and a new blob directory take the bit from their parent.
+RestrictSUIDSGID=yes
+# AF_UNIX is the system D-Bus, through which the service starts and stops the template units.
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+# This set has inotify, with which the service watches the working trees.
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+CapabilityBoundingSet=
+AmbientCapabilities=
+# No PrivateUsers=: the system bus and polkit must see the uid of ratatoskr-notes, and the modes of
+# the trees and of the blob root name real groups. No IPAddressDeny=: a deployment may put its
+# database or its bus on another address.
+
+# 0007, not 0027: `ob`, a member of the group ratatoskr-notes-trees, writes into each folder that the
+# service creates in a working tree, so the folder must be 2770. With 0027 the service would have to
+# change the mode, which RestrictSUIDSGID=yes refuses. The blob store accepts it: it refuses only a
+# umask stricter than 0027, and it creates its files with 0640 and its directories with 0750 itself.
+UMask=0007
+# `ratatoskr` is the shared group of every Ratatoskr unit: /etc/ratatoskr is 0750 root:ratatoskr and
+# /mnt/nvme/ratatoskr/logs 0770 root:ratatoskr. `ratatoskr-notes-trees` is the group of the working
+# trees, 2770. Not `ratatoskr-notes-blobs`: that is the read group of the consumers, and the service
+# owns the blob root. The journal namespace ratatoskr-notes-sync is readable for Group= through the
+# ACL of the host role.
+SupplementaryGroups=ratatoskr ratatoskr-notes-trees
+# /run/ratatoskr-notes, where the service writes the files of a login in credentials/<id>/. Only
+# this user and root enter it; systemd reads the files as root (LoadCredential= of the login unit).
+# systemd removes the directory at each stop, so no secret stays after a crash.
+RuntimeDirectory=ratatoskr-notes
+RuntimeDirectoryMode=0700
+# The blob root, and the root of the working trees: a tree appears while the service runs. The client
+# state /mnt/nvme/ratatoskr/notes/clients is not here, and its mode 0700 keeps the service out.
+ReadWritePaths=/mnt/nvme/ratatoskr/blobs/ratatoskr-notes /mnt/nvme/ratatoskr/notes/trees
+# The nkey seed of the bus and the key of the stored Obsidian passwords. The unit does not start when
+# one is missing.
+ReadOnlyPaths=/etc/ratatoskr/notes.nkey /etc/ratatoskr/notes-secrets.key
+
+[Install]
+WantedBy=ratatoskr.target

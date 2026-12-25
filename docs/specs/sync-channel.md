@@ -44,6 +44,8 @@ Tests: `services/notes/tests/unit_files.rs`.
 - The service connects to the system bus at the first call, so it also starts on a machine without systemd.
 - It subscribes to the job signals before it starts or stops a unit, and waits for the `JobRemoved` signal of its
   own job. It ignores the signals of other jobs.
+- One connection to the bus serves every call. systemd refuses its second subscription (`AlreadySubscribed`), which
+  is not a failure.
 - A stop of a unit that systemd does not know (`NoSuchUnit`) counts as done.
 - It reads `ExecMainCode` and `ExecMainStatus` without a cache.
 
@@ -74,7 +76,7 @@ Tests: `services/notes/tests/sync_supervisor.rs`, `services/notes/tests/sync_mod
 - When the expiry cannot be recorded, nothing changes, and the next failure line tries again.
 - At start the service checks that it can read the namespace. When it cannot, it logs
   `notes.sync.journal_unreadable` with the reason of `journalctl` and continues; an expired login is then not
-  found.
+  found. A namespace without a file, as before the first sync unit, is not a failure.
 - A follower that ends starts again after 1 second. The wait doubles up to 1 minute, and begins at 1 second again
   after a follower that ran for 1 minute. The count of a unit survives a new follower.
 
@@ -92,9 +94,9 @@ Tests: `services/notes/tests/sync_supervisor.rs`, `services/notes/tests/terminal
   the copy waits for a new window.
 - A file that became a revision and leaves the tree is reported as removed.
 - The watcher reads regular files only, never through a symbolic link and never outside the tree. It opens the
-  root of the tree once, without following a link, and opens everything beneath that descriptor: on Linux with
-  `openat2` and `RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS`, elsewhere with `O_NOFOLLOW` for each component. When the
-  tree itself is a link, the watcher stops with an error.
+  root of the tree once, without following a link, and opens everything beneath that descriptor, one
+  component at a time with `O_NOFOLLOW`. It does not use `openat2`, which `RestrictSUIDSGID=yes` of the service unit
+  refuses. When the tree itself is a link, the watcher stops with an error.
 - It skips the temporary files `.ratatoskr-write-<id>.part` of the service's own writes.
 - It never logs a path, because a file name is content of the owner.
 
