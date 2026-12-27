@@ -687,7 +687,7 @@ async fn delete(
 
 /// Take the next connection sequence and write the event of `change` to the outbox, in
 /// `transaction`.
-async fn publish(
+pub(crate) async fn publish(
     transaction: &mut FileTransaction,
     mut change: FileChange<'_>,
 ) -> Result<Recorded, RecordError> {

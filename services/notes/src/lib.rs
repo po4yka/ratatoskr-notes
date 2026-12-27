@@ -23,6 +23,7 @@ mod login;
 pub mod manifest;
 pub mod operation;
 mod property;
+pub mod restatement;
 pub mod secrets;
 mod supervisor;
 pub mod sync_write;

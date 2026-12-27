@@ -43,6 +43,7 @@ mod fault;
 mod internal;
 mod read;
 mod removals;
+mod restatements;
 mod site_owner;
 mod write_mode;
 
@@ -501,6 +502,11 @@ fn routes<B: SystemdBus>() -> Router<ApiState<B>> {
         .route(
             "/internal/connections/{connection_id}/files",
             get(internal::list_indexed_files::<B>)
+                .layer(axum::middleware::from_fn(internal::loopback_only)),
+        )
+        .route(
+            "/internal/library/restatements",
+            post(restatements::restate::<B>)
                 .layer(axum::middleware::from_fn(internal::loopback_only)),
         )
         .route(

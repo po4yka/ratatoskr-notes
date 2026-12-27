@@ -47,6 +47,8 @@ pub(super) enum ApiFault {
     FileNotFound,
     ConflictNotFound,
     DeviceOperationNotFound,
+    SourceNotFound,
+    InvalidRestatement,
     ChannelMismatch,
     SequenceGap {
         committed: u64,
@@ -70,12 +72,15 @@ impl ApiFault {
             | Self::FileNotFound
             | Self::ConflictNotFound
             | Self::DeviceOperationNotFound
+            | Self::SourceNotFound
             | Self::Transfer(
                 TransferErrorCode::SessionUnknown | TransferErrorCode::SessionExpired,
             ) => StatusCode::NOT_FOUND,
             // A step of an upload that does not match the declared plan, as the Edge contract
             // answers it for the other upload routes.
-            Self::InvalidRequest | Self::Transfer(_) => StatusCode::BAD_REQUEST,
+            Self::InvalidRequest | Self::InvalidRestatement | Self::Transfer(_) => {
+                StatusCode::BAD_REQUEST
+            }
             Self::VaultAlreadyConnected { .. }
             | Self::ChannelMismatch
             | Self::SequenceGap { .. }
@@ -146,6 +151,16 @@ impl ApiFault {
             Self::DeviceOperationNotFound => (
                 "notes.device_operation.not_found",
                 "The operation is not in the queue of this connection.",
+                false,
+            ),
+            Self::SourceNotFound => (
+                "notes.library.source_not_found",
+                "The source does not exist.",
+                false,
+            ),
+            Self::InvalidRestatement => (
+                "notes.library.invalid_request",
+                "The restatement request is invalid.",
                 false,
             ),
             Self::Transfer(code) => (code.as_str(), transfer_message(*code), code.retryable()),
