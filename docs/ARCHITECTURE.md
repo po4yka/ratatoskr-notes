@@ -37,6 +37,11 @@
   Its guard is the peer address: a loopback peer reads it, and any other peer, or a request whose
   peer is not known, gets the empty `404` of an unknown route. Edge's `/v1/notes` row never maps a
   path to `/internal/` (Platform's `gateway.rs::no_public_path_reaches_notes_internal`).
+  `POST /internal/library/restatements` has the same guard. Its only caller is Edge
+  (`ratatoskr-platform`), which names the owner in the body, after it called
+  `POST /internal/library/returns` of Knowledge. Knowledge only consumes the event with the present
+  revision of the file
+  ([`file-recording`](specs/file-recording.md#restatement)).
 - One schema, `notes`, in the shared database `ratatoskr`. `schema.sql` is the whole schema.
 - For each `sync` connection, systemd runs Obsidian Headless (`ob`) as the user
   `ratatoskr-notes-sync`. Notes starts and stops the units through the systemd D-Bus API and one

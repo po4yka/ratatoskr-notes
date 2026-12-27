@@ -36,4 +36,26 @@ path when its key becomes free. [`bus`](bus.md) says how an event reaches the bu
   without an index, for example one that is not UTF-8, gets the same answer.
 - An empty block, and a first line `---` without an end in a note of up to 1 MiB, are no frontmatter.
 
-Tests: `crates/notes-index/tests/frontmatter.rs`, `services/notes/tests/internal_index.rs`, `services/notes/tests/file_events.rs`, `services/notes/tests/link_rewrite_atomic.rs`, `crates/notes-index/tests/paths.rs`.
+## Restatement
+
+Knowledge deletes what it holds when an owner deletes the item from the library. When the owner brings the item back,
+Edge first calls `POST /internal/library/returns` of Knowledge and then the route below, because an unchanged file makes
+no event.
+
+- `POST /internal/library/restatements` on the domain listener takes
+  `{"owner": "<uuid>", "family": "note", "source_id": "<file id>"}`. Another member, another family or a malformed id
+  gets 400 `notes.library.invalid_request`.
+- It answers only a loopback peer. Any other peer, and a peer that is not known, gets the answer of an unknown route:
+  404 with an empty body. Edge does not proxy the route.
+
+| Answer | When |
+|---|---|
+| 200 `{"state": "stated"}` | One `notes.file.changed.v1` of the kind `updated` with the present path and revision is in the outbox. It has a new event id and the next sequence of the connection |
+| 200 `{"state": "unavailable"}` | The login of the connection expired, the file is in an excluded folder or over the size limit, or its bytes are not in the blob root |
+| 404 `notes.library.source_not_found` | The file is unknown, of another owner or not in the vault now, or its connection failed or was removed. The answers are equal |
+| 503 `notes.service.unavailable` | The database failed, and nothing was published |
+
+- Each call publishes an event, also the second one for the same revision. The file, its revisions and its index do not
+  change, and nothing is written to the vault.
+
+Tests: `services/notes/tests/library_restatements.rs`, `crates/notes-index/tests/frontmatter.rs`, `services/notes/tests/internal_index.rs`, `services/notes/tests/file_events.rs`, `services/notes/tests/link_rewrite_atomic.rs`, `crates/notes-index/tests/paths.rs`.

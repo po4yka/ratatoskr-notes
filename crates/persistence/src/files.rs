@@ -190,6 +190,36 @@ impl FileTransaction {
         Ok(row.map(file_row))
     }
 
+    /// The file `file_id` of this connection, present or deleted, and the number of bytes of its
+    /// revision.
+    ///
+    /// # Errors
+    ///
+    /// [`PersistenceError::Query`] when the statement fails.
+    pub async fn file_by_id(
+        &mut self,
+        file_id: Uuid,
+    ) -> Result<Option<(FileRow, u64)>, PersistenceError> {
+        let row: Option<(Uuid, String, String, String, String, i64)> = sqlx::query_as(
+            "select file_id, path, state, revision, media_type, length_bytes from notes.files
+             where connection_id = $1 and file_id = $2",
+        )
+        .bind(self.connection_id)
+        .bind(file_id)
+        .fetch_optional(&mut *self.transaction)
+        .await
+        .map_err(query_error)?;
+        Ok(
+            row.map(|(file_id, path, state, revision, media_type, length)| {
+                (
+                    file_row((file_id, path, state, revision, media_type)),
+                    // A CHECK keeps the length at 0 or more.
+                    u64::try_from(length).unwrap_or_default(),
+                )
+            }),
+        )
+    }
+
     /// Every present file of this connection.
     ///
     /// # Errors

@@ -61,6 +61,29 @@ pub struct IndexedRow {
 const READABLE: &str = "state not in ('failed', 'removed')";
 
 impl Database {
+    /// The connection of the file `file_id` of `owner_id`, and whether the file is present. `None`
+    /// for a file of another owner and for one whose connection failed or was removed.
+    ///
+    /// # Errors
+    ///
+    /// [`PersistenceError::Query`] when the statement fails.
+    pub async fn file_of_owner(
+        &self,
+        owner_id: Uuid,
+        file_id: Uuid,
+    ) -> Result<Option<(Uuid, bool)>, PersistenceError> {
+        sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            "select n.connection_id, f.state = 'present' from notes.files f
+             join notes.connections n on n.connection_id = f.connection_id
+             where f.file_id = $1 and n.owner_id = $2 and n.{READABLE}"
+        )))
+        .bind(file_id)
+        .bind(owner_id)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(PersistenceError::Query)
+    }
+
     /// The connections of `owner_id` that are not removed and did not fail, oldest first.
     ///
     /// # Errors
