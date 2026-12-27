@@ -1,5 +1,6 @@
 //! `POST /internal/library/restatements`: publishes one unchanged file again, after its owner
-//! brought the deleted item back to the library. Knowledge is its only caller.
+//! brought the deleted item back to the library. Edge is its only caller,
+//! after it told Knowledge that the item returns. Knowledge only consumes the event.
 //!
 //! The route is on the domain listener behind [`super::internal::loopback_only`], as the index route
 //! of [`super::internal`] is, and Edge does not proxy it. It reads no claim: the body names the

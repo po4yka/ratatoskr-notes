@@ -39,7 +39,8 @@ path when its key becomes free. [`bus`](bus.md) says how an event reaches the bu
 ## Restatement
 
 Knowledge deletes what it holds when an owner deletes the item from the library. When the owner brings the item back,
-Knowledge asks for the present revision again, because an unchanged file makes no event.
+Edge first calls `POST /internal/library/returns` of Knowledge and then the route below, because an unchanged file makes
+no event.
 
 - `POST /internal/library/restatements` on the domain listener takes
   `{"owner": "<uuid>", "family": "note", "source_id": "<file id>"}`. Another member, another family or a malformed id

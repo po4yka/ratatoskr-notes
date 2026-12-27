@@ -26,8 +26,8 @@ use crate::support::{free_address, run_service, send, send_tcp};
 
 const ROUTE: &str = "/internal/library/restatements";
 
-/// A loopback peer, as Knowledge is.
-const KNOWLEDGE: &str = "127.0.0.1:50000";
+/// A loopback peer, as Edge is.
+const EDGE: &str = "127.0.0.1:50000";
 
 const NOTE: &[u8] = b"# Garden\n\nWater the plants.\n";
 
@@ -56,7 +56,7 @@ async fn post(router: &Router, peer: Option<&str>, body: &Value) -> (StatusCode,
 }
 
 async fn restate(router: &Router, owner: Uuid, file_id: Uuid) -> (StatusCode, Value) {
-    let (status, body) = post(router, Some(KNOWLEDGE), &request_for(owner, file_id)).await;
+    let (status, body) = post(router, Some(EDGE), &request_for(owner, file_id)).await;
     (status, serde_json::from_slice(&body).expect("JSON"))
 }
 
@@ -136,6 +136,26 @@ async fn unchanged_file_is_published_again_each_time() {
         assert!(envelope.event_id.0 > before, "the event id is made now");
     }
     assert_eq!(channel.revisions(connection).await, 1, "no new revision");
+    writer.cleanup().await;
+}
+
+#[tokio::test]
+async fn restated_file_gets_the_next_number_of_its_connection() {
+    let (writer, connection, file_id) = vault().await;
+    let channel = &writer.channel;
+    for (path, bytes) in [("Garden/Seeds.md", b"Seeds"), ("Garden/Tools.md", b"Tools")] {
+        writer.vault_change(connection, path, bytes).await;
+    }
+    let before = events(channel).await;
+    let highest = before.iter().map(|(_, change)| change.connection_sequence);
+    let highest = highest.max().expect("the events of the files");
+    assert!(before[0].1.connection_sequence < highest, "others changed");
+
+    assert_eq!(restate(&channel.router, OWNER, file_id).await, stated());
+
+    let (_, change) = events(channel).await.pop().expect("an event");
+    assert_eq!(change.file_id, before[0].1.file_id);
+    assert_eq!(change.connection_sequence, highest + 1);
     writer.cleanup().await;
 }
 
@@ -239,7 +259,7 @@ async fn wrong_body_is_refused() {
         json!({ "owner": OWNER, "family": "note" }),
         json!({ "owner": OWNER, "family": "note", "source_id": id, "more": 1 }),
     ] {
-        let (status, answer) = post(&channel.router, Some(KNOWLEDGE), &body).await;
+        let (status, answer) = post(&channel.router, Some(EDGE), &body).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
         let answer: Value = serde_json::from_slice(&answer).expect("an error envelope");
         assert_eq!(answer["code"], "notes.library.invalid_request");
